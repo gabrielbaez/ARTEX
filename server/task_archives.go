@@ -34,6 +34,9 @@ type archiveBatchItem struct {
 	Queued  bool   `json:"queued"`
 	Error   string `json:"error,omitempty"`
 	Archive int64  `json:"archive_id,omitempty"`
+	// Forbidden marks an item a bulk delete skipped because the caller is neither
+	// the task's creator nor an admin.
+	Forbidden bool `json:"forbidden,omitempty"`
 }
 
 // initTaskArchiveStore captures credentials before New scrubs the process environment.
@@ -600,6 +603,10 @@ func (s *Server) queueTaskArchiveDelete(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "invalid archive id")
 		return
 	}
+	// Deleting an archive removes the task: the same rule as deleting the task.
+	if creator, found := s.archivedTaskCreator(id); found && !s.requireTaskDeleter(w, r, creator) {
+		return
+	}
 	item, err := s.m.pg.QueueTaskArchiveDelete(id)
 	if err != nil {
 		writeArchiveError(w, err)
@@ -661,8 +668,27 @@ func (s *Server) queueTaskArchiveActionBatch(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ids = s.orderColdTaskArchiveBatch(ids, action == "restore")
+	var caller *Principal
+	if action == "delete" {
+		// Deleting removes the tasks: skip, and say so per archive, the ones the
+		// caller may not delete. Nothing is dropped silently.
+		var perr error
+		if caller, perr = s.requestPrincipal(r); perr != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		} else if caller == nil {
+			writeErr(w, 401, "Unauthorized")
+			return
+		}
+	}
 	items := make([]archiveBatchItem, 0, len(ids))
 	for _, id := range ids {
+		if action == "delete" {
+			if creator, found := s.archivedTaskCreator(id); found && !canDeleteTask(caller, creator) {
+				items = append(items, archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, Error: errDeleteForbiddenItem, Forbidden: true})
+				continue
+			}
+		}
 		var archive *pgdb.TaskArchive
 		if action == "restore" {
 			archive, err = s.m.pg.QueueTaskArchiveRestore(id)
