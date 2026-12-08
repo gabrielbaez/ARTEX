@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -62,6 +63,10 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if request.TargetGate != nil && !*request.TargetGate && !s.requireRole(w, r, db.RoleApprover) {
 		return
 	}
+	gateBefore := false
+	if t, ok := s.m.Task(taskID); ok && request.TargetGate != nil {
+		gateBefore = t.targetGate.Load()
+	}
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate}
 	if patch.TargetGate != nil {
 		patch.ChangedBy = s.approver(r)
@@ -78,6 +83,10 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if task == nil {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
+	}
+	if request.TargetGate != nil && *request.TargetGate != gateBefore {
+		numericID, _ := strconv.ParseInt(taskID, 10, 64)
+		s.auditTargetGate(r, *request.TargetGate, map[string]any{"task_id": numericID})
 	}
 	writeJSON(w, http.StatusOK, s.fullTaskDTO(task))
 }

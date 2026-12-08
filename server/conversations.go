@@ -220,6 +220,9 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "conversation not found")
 		return
 	}
+	if req.TargetGate != nil && *req.TargetGate != c.TargetGate {
+		s.auditTargetGate(r, *req.TargetGate, map[string]any{"conversation_id": c.ID})
+	}
 	writeJSON(w, 200, updated)
 }
 

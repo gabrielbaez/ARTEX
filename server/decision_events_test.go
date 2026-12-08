@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,7 +150,7 @@ func TestInterceptDecisionEvents(t *testing.T) {
 	allowed := e.pending(task.ID, "Bash", input)
 	e.reached("allow", "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", allowed), `{"decision":"allowed"}`, e.approverTok, 200)
 	ev := e.one("decision.intercept", "allow", e.approver)
-	if detailInt(t, ev, "pending_id") != allowed || detailStr(t, ev, "task_id") != task.ID || detailStr(t, ev, "tool") != "Bash" {
+	if detailInt(t, ev, "pending_id") != allowed || strconv.FormatInt(detailInt(t, ev, "task_id"), 10) != task.ID || detailStr(t, ev, "tool") != "Bash" {
 		t.Fatalf("detail = %+v, want pending %d, task %s, tool Bash", ev.Detail, allowed, task.ID)
 	}
 	if by := e.pendingUser(allowed); by == nil || *by != e.approver.ID {

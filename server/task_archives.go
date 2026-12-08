@@ -597,6 +597,16 @@ func (s *Server) queueTaskArchiveRestore(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusAccepted, item)
 }
 
+// auditArchiveDelete records that a person asked to delete an archived task for good. The
+// deletion itself runs later in the archive worker, which has no person, so the request
+// is what is recorded; the reason says so.
+func (s *Server) auditArchiveDelete(r *http.Request, a *pgdb.TaskArchive) {
+	if a == nil {
+		return
+	}
+	s.auditTaskDeleted(r, a.TaskID, a.TaskName, auditReasonArchiveDeleteQueued, map[string]any{"archive_id": a.ID})
+}
+
 func (s *Server) queueTaskArchiveDelete(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
@@ -617,6 +627,7 @@ func (s *Server) queueTaskArchiveDelete(w http.ResponseWriter, r *http.Request) 
 		writeArchiveError(w, err)
 		return
 	}
+	s.auditArchiveDelete(r, item)
 	s.notifyTaskArchiveWorker()
 	writeJSON(w, http.StatusAccepted, item)
 }
@@ -715,6 +726,9 @@ func (s *Server) queueTaskArchiveActionBatch(w http.ResponseWriter, r *http.Requ
 			item.Error = err.Error()
 		} else if archive != nil {
 			item.Archive = archive.ID
+			if action == "delete" {
+				s.auditArchiveDelete(r, archive)
+			}
 		}
 		items = append(items, item)
 	}
