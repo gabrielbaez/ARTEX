@@ -16,8 +16,11 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 
-  // Logged in while visiting the login/setup pages → redirect to the main UI
-  if (token && isAuthPage) {
+  // Logged in while visiting the setup page → redirect to the main UI. /login is
+  // left to the page: a single sign-on handoff arrives there in the URL fragment,
+  // which never reaches this proxy, and the page itself routes a signed-in
+  // browser on once any handoff is exchanged.
+  if (token && isAuthPage && !(pathname === "/login" || pathname.startsWith("/login/"))) {
     return NextResponse.redirect(new URL("/function/tasks", request.url));
   }
 

@@ -14,6 +14,8 @@ export type LoginStatus = {
   checking: boolean;
   submitting: boolean;
   error: string;
+  // True while the server has single sign-on active: the password form is closed.
+  sso: boolean;
 };
 
 export type LoginPageState = {
@@ -28,6 +30,8 @@ export type LoginPageAction =
   | { type: "termsAgreed" }
   | { type: "statusCheckFailed"; error: string }
   | { type: "statusChecked" }
+  | { type: "ssoDetected" }
+  | { type: "ssoErrorShown"; error: string }
   | { type: "validationFailed"; error: string }
   | { type: "submitStarted" }
   | { type: "submitFailed"; error: string }
@@ -36,7 +40,7 @@ export type LoginPageAction =
 export const initialLoginPageState: LoginPageState = {
   form: { password: "", agreed: false },
   terms: { open: false, readToEnd: false },
-  status: { checking: true, submitting: false, error: "" },
+  status: { checking: true, submitting: false, error: "", sso: false },
 };
 
 function withStatus(state: LoginPageState, patch: Partial<LoginStatus>): LoginPageState {
@@ -52,11 +56,14 @@ export function loginPageReducer(state: LoginPageState, action: LoginPageAction)
     case "termsAgreed":
       return { ...state, form: { ...state.form, agreed: true }, status: { ...state.status, error: "" } };
     case "statusCheckFailed":
+    case "ssoErrorShown":
     case "validationFailed":
     case "submitFailed":
       return withStatus(state, { error: action.error });
     case "statusChecked":
       return withStatus(state, { checking: false });
+    case "ssoDetected":
+      return withStatus(state, { sso: true });
     case "submitStarted":
       return withStatus(state, { submitting: true, error: "" });
     case "submitFinished":

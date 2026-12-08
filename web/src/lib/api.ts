@@ -349,7 +349,10 @@ export const api = {
     }>("/target-gate/posture", { signal }),
 
   // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
+  // mode is "oidc" while single sign-on is active: the password form is closed then.
+  authStatus: () => get<{ initialized: boolean; mode?: "local" | "oidc" }>("/auth/status"),
+  // Trades the one-time code from the single sign-on redirect for the session token.
+  oidcExchange: (handoff: string) => post<{ token: string }>("/auth/oidc/exchange", { handoff }),
   // The user of this session (GET /api/auth/me).
   me: () => get<CurrentUser>("/auth/me"),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),

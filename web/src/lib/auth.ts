@@ -12,6 +12,13 @@ export interface CurrentUser {
   is_break_glass: boolean;
 }
 
+// SsoResult is how a single sign-on attempt ended, as /login/ receives it: a
+// one-time code to trade for the session, or one of the error codes the server
+// uses (the same list as the sso* constants in server/oidc.go).
+export type SsoResult = { handoff: string } | { error: string };
+
+const SSO_ERRORS = ["state", "provider", "token", "groups", "disabled", "rate_limited", "unavailable"];
+
 // clearTokenCookie expires the route-guard cookie with the same attributes
 // setToken uses, so every path that ends a session leaves no cookie behind.
 function clearTokenCookie(): void {
@@ -48,5 +55,21 @@ export const auth = {
   clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
     clearTokenCookie();
+  },
+
+  // takeSsoResult reads what the single sign-on redirect left in the fragment of
+  // /login/ and removes it from the address bar and the history entry at once.
+  // A fragment is never sent to a server, which is why the handoff code travels
+  // there. Anything that is not a well-formed handoff code or one of the
+  // server's fixed error codes is ignored.
+  takeSsoResult(): SsoResult | null {
+    if (typeof window === "undefined" || !window.location.hash) return null;
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    const handoff = params.get("handoff");
+    if (handoff && /^[A-Za-z0-9_-]{20,128}$/.test(handoff)) return { handoff };
+    const error = params.get("sso_error");
+    if (error && SSO_ERRORS.includes(error)) return { error };
+    return null;
   },
 };
