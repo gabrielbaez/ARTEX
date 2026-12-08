@@ -28,6 +28,8 @@ const (
 	// auditTextMax is the length, in characters, of the event name, the
 	// client address, the reason and each username snapshot.
 	auditTextMax = 64
+	// auditDetailTextMax is the length of a text value in the detail.
+	auditDetailTextMax = 256
 	// AuditDetailMax is the largest serialized detail kept, in bytes.
 	AuditDetailMax = 4096
 	// AuditListMax is the most events ListAudit returns for one call.
@@ -63,7 +65,8 @@ type auditExec interface {
 // AppendAudit writes the event. The time is the database's, never the
 // caller's. Usernames, the client address and the reason are cleaned as one
 // plain line (cleanLine) and cut to 64 characters, since the typed name of a
-// failed sign-in comes from the client. Detail is stored as given when it
+// failed sign-in comes from the client; so are the text values of the detail
+// (256 characters). Detail is stored as given otherwise, when it
 // serializes to at most AuditDetailMax bytes; a larger one is replaced by
 // {"truncated": true}, so an event is never lost to its detail.
 func (d *DB) AppendAudit(e AuditEvent) error {
@@ -84,8 +87,15 @@ func appendAudit(x auditExec, e AuditEvent) error {
 	if e.Outcome != AuditSuccess && e.Outcome != AuditFailure {
 		return fmt.Errorf("audit outcome %q is not %s or %s", e.Outcome, AuditSuccess, AuditFailure)
 	}
-	detail, err := json.Marshal(e.Detail)
-	if err != nil || e.Detail == nil {
+	clean := make(map[string]any, len(e.Detail))
+	for k, v := range e.Detail {
+		if text, ok := v.(string); ok { // text that came from outside is one plain line
+			v = cleanLine(text, auditDetailTextMax)
+		}
+		clean[cleanLine(k, auditTextMax)] = v
+	}
+	detail, err := json.Marshal(clean)
+	if err != nil {
 		detail = []byte("{}")
 	}
 	if len(detail) > AuditDetailMax {
