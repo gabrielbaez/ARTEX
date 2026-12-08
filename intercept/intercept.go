@@ -1286,6 +1286,13 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a human decision is the only thing that creates a
 // pin.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
+	return i.DecideAs(pendingID, allowed, approver, remoteAddr, nil)
+}
+
+// DecideAs is Decide that also records the user behind the decision on the request
+// and on the pin it creates. userID is nil when the decider is not a signed-in user: a
+// press in a chat app.
+func (i *Interceptor) DecideAs(pendingID int64, allowed bool, approver, remoteAddr string, userID *int64) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1306,9 +1313,9 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 				return err
 			}
 		}
-		_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+		_, resolved, err = i.db.ResolveTargetRequestAs(pendingID, allowed, approver, remoteAddr, addrs, userID)
 	} else {
-		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
+		resolved, err = i.db.ResolveInterceptAs(pendingID, status, action, reason, "human", approver, remoteAddr, userID)
 	}
 	if errors.Is(err, db.ErrTargetGateDisabled) {
 		// The click was turned into a system denial (no pin, no approver):
