@@ -63,9 +63,16 @@ func TestRecoverIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.WasActive || res.CreatedUser || res.Version != 1 {
+	if !res.WasActive || res.CreatedUser {
 		t.Errorf("result = %+v", res)
 	}
+	wantVersion := func(want string) {
+		t.Helper()
+		if got, _, err := d.GetSetting("test.password_version"); err != nil || got != want {
+			t.Errorf("password version = %q (%v), want %s", got, err, want)
+		}
+	}
+	wantVersion("1")
 
 	if on, err := d.HasActiveProvider(); err != nil || on {
 		t.Errorf("HasActiveProvider = %v, %v; want single sign-on off", on, err)
@@ -132,9 +139,10 @@ func TestRecoverIdentity(t *testing.T) {
 	// Running it again is safe: no second binding, the version moves, no
 	// provider is touched, the event says it was not active.
 	res, err = d.RecoverIdentity(recoverHash, "test.password_version", "test.password_hash")
-	if err != nil || res.WasActive || res.Version != 2 {
+	if err != nil || res.WasActive {
 		t.Fatalf("second run = %+v, %v", res, err)
 	}
+	wantVersion("2")
 	if d.GetDraftProviderMust(t).Revision != 2 {
 		t.Error("a run with no active provider changed the draft")
 	}
@@ -253,4 +261,53 @@ func TestRecoverIdentityIsAtomic(t *testing.T) {
 		}
 		check(t, f)
 	})
+}
+
+// The account recovered is the one flagged is_break_glass, wherever it is
+// named; only with none flagged does the name ARTEX (any case) pick it.
+func TestRecoverIdentityFindsTheBreakGlassAccount(t *testing.T) {
+	f := recoverySetup(t, "recover_find")
+	adminExec(t, f.d, `UPDATE users SET username='root-admin' WHERE id=$1`, f.artex.ID)
+	res, err := f.d.RecoverIdentity(recoverHash, "test.password_version", "")
+	if err != nil || res.CreatedUser {
+		t.Fatalf("recovery with a renamed break-glass account = %+v, %v; want it used, none created", res, err)
+	}
+	if u, err := f.d.GetUserByUsername("root-admin"); err != nil || u == nil || u.ID != f.artex.ID || u.PasswordHash != recoverHash || u.DisabledAt != nil {
+		t.Errorf("renamed account = %+v, %v; want the new hash and enabled", u, err)
+	}
+	if u, _ := f.d.GetUserByUsername("ARTEX"); u != nil {
+		t.Errorf("an ARTEX account was created next to the renamed one: %+v", u)
+	}
+
+	adminExec(t, f.d, `UPDATE users SET username='Artex', is_break_glass=FALSE WHERE id=$1`, f.artex.ID)
+	if res, err := f.d.RecoverIdentity(recoverHash, "test.password_version", ""); err != nil || res.CreatedUser {
+		t.Fatalf("recovery with none flagged = %+v, %v; want the account named Artex used", res, err)
+	}
+	if u, err := f.d.GetUserByUsername("Artex"); err != nil || u == nil || !u.IsBreakGlass {
+		t.Errorf("account named Artex = %+v, %v; want it flagged again", u, err)
+	}
+}
+
+// Recovery takes the provider table lock first, so it waits for any other
+// writer of identity_providers (an activation, a draft save) even when it
+// finds no provider to change itself.
+func TestRecoverIdentityTakesTheTableLock(t *testing.T) {
+	_, d := openScratch(t, "recover_lock")
+	holder, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(lockProviders); err != nil {
+		t.Fatal(err)
+	}
+	var recErr error
+	if !blockedUntil(t, func() { _ = holder.Rollback() }, func() {
+		_, recErr = d.RecoverIdentity(recoverHash, "test.password_version", "")
+	}) {
+		_ = holder.Rollback()
+		t.Error("RecoverIdentity did not wait for a transaction holding the provider lock")
+	}
+	if recErr != nil {
+		t.Errorf("RecoverIdentity after the lock was released: %v", recErr)
+	}
 }
