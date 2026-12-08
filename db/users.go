@@ -409,12 +409,49 @@ func (s *UserSession) Active(now time.Time) bool {
 // from a cryptographic random source. userAgent is cut to
 // SessionUserAgentMax and clientIP to SessionClientIPMax bytes.
 func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
+	return createSession(d.DB, id, userID, expiresAt, userAgent, clientIP)
+}
+
+// ErrProviderChanged: the active identity provider is not the one (id and
+// revision) a single sign-on session was about to be issued under.
+var ErrProviderChanged = errors.New("the active identity provider changed")
+
+// CreateSessionUnderProvider is CreateSession for a single sign-on sign-in
+// that was checked against the active provider providerID at revision. The
+// provider row is read FOR SHARE in the same transaction as the insert, so an
+// activation or a recovery (which write that row) either finish before the
+// check, which then fails with ErrProviderChanged, or wait until the session
+// row is in. Without it a sign-in begun under the old provider could create a
+// session after the provider was replaced.
+func (d *DB) CreateSessionUnderProvider(providerID string, revision int64, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var one int
+	err = tx.QueryRow(`SELECT 1 FROM identity_providers WHERE state=$1 AND id=$2 AND revision=$3 FOR SHARE`,
+		ProviderActive, providerID, revision).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrProviderChanged
+	}
+	if err != nil {
+		return nil, err
+	}
+	s, err := createSession(tx, id, userID, expiresAt, userAgent, clientIP)
+	if err != nil {
+		return nil, err
+	}
+	return s, tx.Commit()
+}
+
+func createSession(q rowQuerier, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
 	if id == "" {
 		return nil, ErrSessionIDNeeded
 	}
 	s := UserSession{ID: id, UserID: userID, ExpiresAt: expiresAt,
 		UserAgent: cutUTF8(userAgent, SessionUserAgentMax), ClientIP: cutUTF8(clientIP, SessionClientIPMax)}
-	err := d.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
+	err := q.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
 SELECT $1, id, $3, $4, $5 FROM users WHERE id=$2 AND disabled_at IS NULL
 RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.UserAgent, s.ClientIP).Scan(
 		&s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt)

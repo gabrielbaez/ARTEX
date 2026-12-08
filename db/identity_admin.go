@@ -22,7 +22,16 @@ var (
 	ErrDraftStale = errors.New("the draft changed since it was read")
 	// ErrNotTested: there is no draft at this revision that this user tested.
 	ErrNotTested = errors.New("the draft was not tested at this revision by this user")
+	// ErrSecretRequired: the issuer or client ID differs from the row the stored
+	// client secret belongs to, and no new secret was given. The stored secret
+	// is never carried over to another issuer or client.
+	ErrSecretRequired = errors.New("the client secret must be entered again when the issuer or client ID changes")
 )
+
+// lockProviders serialises the writers of identity_providers (draft saves,
+// discards, activation, recovery): each starts with it, so the row checks that
+// follow cannot interleave. SHARE ROW EXCLUSIVE does not block plain readers.
+const lockProviders = `LOCK TABLE identity_providers IN SHARE ROW EXCLUSIVE MODE`
 
 // ProviderSettings are the fields of a provider an admin edits. The client
 // secret is not one of them: it is written but never read back (SaveDraft).
@@ -92,8 +101,11 @@ func (d *DB) SaveDraft(revision int64, in ProviderSettings, secret string) (*Ide
 		return nil, nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(lockProviders); err != nil {
+		return nil, nil, err
+	}
 	replaced := secret != ""
-	cur, err := scanProvider(tx.QueryRow(`SELECT ` + providerCols + ` FROM identity_providers WHERE state='draft' FOR UPDATE`))
+	cur, err := scanProvider(tx.QueryRow(`SELECT ` + providerCols + ` FROM identity_providers WHERE state='` + ProviderDraft + `' FOR UPDATE`))
 	var saved *IdentityProvider
 	var changed []string
 	switch {
@@ -102,13 +114,16 @@ func (d *DB) SaveDraft(revision int64, in ProviderSettings, secret string) (*Ide
 			return nil, nil, ErrDraftStale
 		}
 		base := &IdentityProvider{}
-		active, err := scanProvider(tx.QueryRow(`SELECT ` + providerCols + ` FROM identity_providers WHERE state='active'`))
+		active, err := scanProvider(tx.QueryRow(`SELECT ` + providerCols + ` FROM identity_providers WHERE state='` + ProviderActive + `'`))
 		if err == nil {
 			base = active
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, err
 		}
 		if secret == "" {
+			if base.Issuer != in.Issuer || base.ClientID != in.ClientID {
+				return nil, nil, ErrSecretRequired
+			}
 			secret = base.ClientSecret
 		}
 		sealed, err := sealSecret(colIdentityClientSecret, secret)
@@ -121,7 +136,7 @@ func (d *DB) SaveDraft(revision int64, in ProviderSettings, secret string) (*Ide
 		}
 		saved, err = scanProvider(tx.QueryRow(`INSERT INTO identity_providers (id, state, issuer, client_id, client_secret, redirect_url,
 scopes, groups_claim, admin_group, operator_group, approver_group, session_ttl_seconds, idle_ttl_seconds)
-VALUES ($1, 'draft', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+providerCols,
+VALUES ($1, '`+ProviderDraft+`', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+providerCols,
 			id, in.Issuer, in.ClientID, sealed, in.RedirectURL, in.Scopes, in.GroupsClaim, in.AdminGroup, in.OperatorGroup,
 			in.ApproverGroup, in.SessionTTLSeconds, in.IdleTTLSeconds))
 		if userUniqueViolation(err, "uq_identity_providers_draft") {
@@ -136,6 +151,9 @@ VALUES ($1, 'draft', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+
 	default:
 		if revision != cur.Revision {
 			return nil, nil, ErrDraftStale
+		}
+		if secret == "" && (cur.Issuer != in.Issuer || cur.ClientID != in.ClientID) {
+			return nil, nil, ErrSecretRequired
 		}
 		sealed, err := sealSecret(colIdentityClientSecret, secret)
 		if err != nil {
@@ -168,12 +186,23 @@ func newProviderID() (string, error) {
 
 // DiscardDraft deletes the draft. ok is false when there was none.
 func (d *DB) DiscardDraft() (ok bool, err error) {
-	res, err := d.Exec(`DELETE FROM identity_providers WHERE state='draft'`)
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(lockProviders); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`DELETE FROM identity_providers WHERE state='` + ProviderDraft + `'`)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
 }
 
 // MarkDraftTested records that userID passed a test sign-in for revision of the
@@ -181,7 +210,7 @@ func (d *DB) DiscardDraft() (ok bool, err error) {
 // another revision by now.
 func (d *DB) MarkDraftTested(id string, revision, userID int64) (ok bool, err error) {
 	res, err := d.Exec(`UPDATE identity_providers SET tested_revision=$2, tested_by_user_id=$3, updated_at=now()
-WHERE id=$1 AND state='draft' AND revision=$2`, id, revision, userID)
+WHERE id=$1 AND state='`+ProviderDraft+`' AND revision=$2`, id, revision, userID)
 	if err != nil {
 		return false, err
 	}
@@ -195,7 +224,7 @@ WHERE id=$1 AND state='draft' AND revision=$2`, id, revision, userID)
 func (d *DB) IsLiveAdmin(userID int64) (bool, error) {
 	var ok bool
 	err := d.QueryRow(`SELECT EXISTS (SELECT 1 FROM users u WHERE u.id=$1 AND u.disabled_at IS NULL
-  AND EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=u.id AND b.role='admin' AND b.company_id IS NULL)
+  AND EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=u.id AND b.role='`+RoleAdmin+`' AND b.company_id IS NULL)
   AND EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id=u.id AND s.revoked_at IS NULL AND s.expires_at > now()))`, userID).Scan(&ok)
 	return ok, err
 }
@@ -214,14 +243,17 @@ func (d *DB) ActivateDraft(revision, callerID int64) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(lockProviders); err != nil {
+		return err
+	}
 	// One active row at most (uq_identity_providers_active): the old one goes
 	// first, and comes back with the rollback when the draft does not qualify.
-	if _, err := tx.Exec(`DELETE FROM identity_providers WHERE state='active'`); err != nil {
+	if _, err := tx.Exec(`DELETE FROM identity_providers WHERE state='` + ProviderActive + `'`); err != nil {
 		return err
 	}
 	var issuer, clientID string
-	err = tx.QueryRow(`UPDATE identity_providers SET state='active', updated_at=now()
-WHERE state='draft' AND revision=$1 AND tested_revision=$1 AND tested_by_user_id=$2
+	err = tx.QueryRow(`UPDATE identity_providers SET state='`+ProviderActive+`', updated_at=now()
+WHERE state='`+ProviderDraft+`' AND revision=$1 AND tested_revision=$1 AND tested_by_user_id=$2
 RETURNING issuer, client_id`, revision, callerID).Scan(&issuer, &clientID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotTested
