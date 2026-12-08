@@ -46,7 +46,7 @@ func TestAssetUpsertWaitsForCompanyScopeMutation(t *testing.T) {
 	}
 	if _, err := insertScopeRuleTx(mutation, newCompany, ParsedScope{
 		Kind: "domain", Domain: domain, Raw: domain,
-	}, "test", true); err != nil {
+	}, "test", true, nil); err != nil {
 		t.Fatal(err)
 	}
 

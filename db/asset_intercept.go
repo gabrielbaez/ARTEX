@@ -1,6 +1,10 @@
 package db
 
-import "time"
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
 
 // AssetInterceptRule is one row of asset_intercept_rules — a global asset
 // blocklist entry. Unlike intercept_rules (which matches tool name / input),
@@ -48,11 +52,17 @@ func (d *DB) ListAssetInterceptRules() ([]AssetInterceptRule, error) {
 
 // CreateAssetInterceptRule inserts a new user rule (builtin is always false here).
 func (d *DB) CreateAssetInterceptRule(kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
+	return d.CreateAssetInterceptRuleAs(nil, kind, pattern, note, enabled)
+}
+
+// CreateAssetInterceptRuleAs is CreateAssetInterceptRule for a rule a person
+// added: createdBy is that user.
+func (d *DB) CreateAssetInterceptRuleAs(createdBy *int64, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
 	row := d.QueryRow(`
-INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
-VALUES ($1, $2, $3, $4, false)
+INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin, created_by_user_id)
+VALUES ($1, $2, $3, $4, false, $5)
 RETURNING `+assetInterceptRuleCols,
-		enabled, kind, pattern, note)
+		enabled, kind, pattern, note, createdBy)
 	return scanAssetInterceptRule(row)
 }
 
@@ -69,8 +79,21 @@ RETURNING `+assetInterceptRuleCols,
 
 // DeleteAssetInterceptRule removes a rule (built-in rules are deletable too).
 func (d *DB) DeleteAssetInterceptRule(id int64) error {
-	_, err := d.Exec(`DELETE FROM asset_intercept_rules WHERE id=$1`, id)
+	_, err := d.RemoveAssetInterceptRule(id)
 	return err
+}
+
+// RemoveAssetInterceptRule removes a rule and returns it as it was; nil when there was no
+// such rule.
+func (d *DB) RemoveAssetInterceptRule(id int64) (*AssetInterceptRule, error) {
+	r, err := scanAssetInterceptRule(d.QueryRow(`DELETE FROM asset_intercept_rules WHERE id=$1 RETURNING `+assetInterceptRuleCols, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 // ToggleAssetInterceptRule flips the enabled state of a rule.

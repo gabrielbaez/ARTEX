@@ -44,7 +44,20 @@ type ScopeRule struct {
 }
 
 // CompanyStore operates on the companies + company_scope tables.
-type CompanyStore struct{ db *DB }
+type CompanyStore struct {
+	db *DB
+	// actor is the person who approves the scope rules an operator enters: nil for the
+	// system, an agent or an old caller.
+	actor *int64
+}
+
+// WithActor returns a store whose approved scope rules name by as their approver. The
+// receiver is not changed.
+func (s *CompanyStore) WithActor(by *int64) *CompanyStore {
+	c := *s
+	c.actor = by
+	return &c
+}
 
 var (
 	ErrCompanyNameConflict = errors.New("company name already exists")
@@ -156,7 +169,7 @@ RETURNING id`, name, nkey, logoVal).Scan(&id); err != nil {
 		return 0, 0, 0, invalid, validationErrors, err
 	}
 
-	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, id, rules, reason, approved)
+	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, id, rules, reason, approved, s.actor)
 	if err != nil {
 		return 0, 0, 0, invalid, validationErrors, err
 	}
@@ -369,7 +382,7 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 		}
 		return 0, 0, invalid, errors, nil
 	}
-	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, companyID, rules, reason, approved)
+	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, companyID, rules, reason, approved, s.actor)
 	if err != nil {
 		return 0, 0, invalid, errors, err
 	}
@@ -436,11 +449,11 @@ func lockCompanyScopeMutation(tx *sql.Tx) error {
 // only from an operator path: approved domain and IP/CIDR rules are what a later
 // operator company approval copies into task_scope_egress. Agent and sync writes
 // pass false, so they keep attributing assets but never widen sandbox egress.
-func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason string, approved bool) (
+func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason string, approved bool, approvedBy *int64) (
 	added, skipped int, needsAttribution bool, err error,
 ) {
 	for _, rule := range rules {
-		inserted, insertErr := insertScopeRuleTx(tx, companyID, rule, reason, approved)
+		inserted, insertErr := insertScopeRuleTx(tx, companyID, rule, reason, approved, approvedBy)
 		if insertErr != nil {
 			return 0, 0, false, insertErr
 		}
@@ -458,31 +471,37 @@ func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason
 // ignored by ON CONFLICT, not an error. An operator write of a rule an agent
 // already stored approves the existing row and counts as inserted; an agent
 // write never clears an operator approval.
-func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string, approved bool) (inserted bool, err error) {
+func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string, approved bool, approvedBy *int64) (inserted bool, err error) {
+	// Only an approved rule names an approver.
+	var approver *int64
+	if approved {
+		approver = approvedBy
+	}
 	onConflict := "DO NOTHING"
 	if approved {
-		onConflict = "DO UPDATE SET approved_by_operator = TRUE WHERE NOT company_scope.approved_by_operator"
+		// The first approval stays the one on record: a rule that was approved before keeps its approver.
+		onConflict = "DO UPDATE SET approved_by_operator = TRUE, approved_by_user_id = EXCLUDED.approved_by_user_id WHERE NOT company_scope.approved_by_operator"
 	}
 	var res interface{ RowsAffected() (int64, error) }
 	switch rule.Kind {
 	case "domain":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, domain, raw, reason, approved_by_operator)
-VALUES ($1, 'domain', $2, $3, $4, $5)
+INSERT INTO company_scope(company_id, kind, domain, raw, reason, approved_by_operator, approved_by_user_id)
+VALUES ($1, 'domain', $2, $3, $4, $5, $6)
 ON CONFLICT ON CONSTRAINT uq_sv2_domain `+onConflict,
-			companyID, rule.Domain, rule.Raw, reason, approved)
+			companyID, rule.Domain, rule.Raw, reason, approved, approver)
 	case "ip", "cidr":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, net, raw, reason, approved_by_operator)
-VALUES ($1, $2, $3::cidr, $4, $5, $6)
+INSERT INTO company_scope(company_id, kind, net, raw, reason, approved_by_operator, approved_by_user_id)
+VALUES ($1, $2, $3::cidr, $4, $5, $6, $7)
 ON CONFLICT ON CONSTRAINT uq_sv2_net `+onConflict,
-			companyID, rule.Kind, rule.Net, rule.Raw, reason, approved)
+			companyID, rule.Kind, rule.Net, rule.Raw, reason, approved, approver)
 	case "icp", "keyword":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, value, raw, reason, approved_by_operator)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO company_scope(company_id, kind, value, raw, reason, approved_by_operator, approved_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') `+onConflict,
-			companyID, rule.Kind, rule.Value, rule.Raw, reason, approved)
+			companyID, rule.Kind, rule.Value, rule.Raw, reason, approved, approver)
 	default:
 		return false, fmt.Errorf("unsupported company scope kind %q", rule.Kind)
 	}
@@ -711,7 +730,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if _, err := tx.Exec(`DELETE FROM company_scope WHERE company_id = $1`, companyID); err != nil {
 		return 0, invalid, errs, err
 	}
-	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason, approved)
+	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason, approved, s.actor)
 	if err != nil {
 		return 0, invalid, errs, err
 	}

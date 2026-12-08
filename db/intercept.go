@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -76,11 +77,17 @@ func (d *DB) ListInterceptRules() ([]InterceptRule, error) {
 
 // CreateInterceptRule inserts a new rule.
 func (d *DB) CreateInterceptRule(name, matchTarget, matchType, pattern, action, message string, priority int, enabled bool, timeoutEnabled bool, timeoutSeconds int, timeoutAction string) (InterceptRule, error) {
+	return d.CreateInterceptRuleAs(nil, name, matchTarget, matchType, pattern, action, message, priority, enabled, timeoutEnabled, timeoutSeconds, timeoutAction)
+}
+
+// CreateInterceptRuleAs is CreateInterceptRule for a rule a person added:
+// createdBy is that user (nil for a rule nobody added, such as a default).
+func (d *DB) CreateInterceptRuleAs(createdBy *int64, name, matchTarget, matchType, pattern, action, message string, priority int, enabled bool, timeoutEnabled bool, timeoutSeconds int, timeoutAction string) (InterceptRule, error) {
 	row := d.QueryRow(`
-INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING `+interceptRuleCols,
-		name, enabled, priority, matchTarget, matchType, pattern, action, message, timeoutEnabled, timeoutSeconds, timeoutAction)
+		name, enabled, priority, matchTarget, matchType, pattern, action, message, timeoutEnabled, timeoutSeconds, timeoutAction, createdBy)
 	return scanInterceptRule(row)
 }
 
@@ -99,8 +106,21 @@ RETURNING `+interceptRuleCols,
 
 // DeleteInterceptRule removes a rule.
 func (d *DB) DeleteInterceptRule(id int64) error {
-	_, err := d.Exec(`DELETE FROM intercept_rules WHERE id=$1`, id)
+	_, err := d.RemoveInterceptRule(id)
 	return err
+}
+
+// RemoveInterceptRule removes a rule and returns it as it was; nil when there was no such
+// rule. A caller that records the removal needs to know one happened.
+func (d *DB) RemoveInterceptRule(id int64) (*InterceptRule, error) {
+	r, err := scanInterceptRule(d.QueryRow(`DELETE FROM intercept_rules WHERE id=$1 RETURNING `+interceptRuleCols, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 // ToggleInterceptRule flips the enabled state of a rule.

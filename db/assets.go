@@ -88,6 +88,20 @@ type AssetStore struct {
 	db      *DB
 	company *CompanyStore
 	tx      *sql.Tx
+	// actor is the person behind the writes of this store: the approver of a scope row an
+	// operator adds, the creator of a rule. nil for the system, an agent or an old caller.
+	actor *int64
+}
+
+// WithActor returns a store whose operator writes (a scope approval, a rule) name by
+// as who did them. The receiver is not changed.
+func (s *AssetStore) WithActor(by *int64) *AssetStore {
+	c := *s
+	c.actor = by
+	if s.company != nil {
+		c.company = s.company.WithActor(by)
+	}
+	return &c
 }
 
 // Assets returns the asset store.
