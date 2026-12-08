@@ -1106,6 +1106,36 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
+  // ── identity admin: single sign-on active, no draft ──
+  if (path === "/admin/identity" && m === "GET")
+    return {
+      mode: "oidc",
+      active: {
+        id: "idp-mock",
+        state: "active",
+        issuer: "https://dev-123456.okta.com/oauth2/default",
+        client_id: "0oa1mockclient",
+        client_secret_set: true,
+        redirect_url: "https://artex.example.com/api/auth/oidc/callback",
+        scopes: "openid profile email groups",
+        groups_claim: "groups",
+        admin_group: "artex-admins",
+        operator_group: "artex-operators",
+        approver_group: "",
+        session_ttl_seconds: 28800,
+        idle_ttl_seconds: 3600,
+        revision: 3,
+        tested_revision: 3,
+        tested_by_user_id: 1,
+        tested: true,
+        tested_by: "ARTEX",
+        created_at: "2026-12-01T09:00:00Z",
+        updated_at: "2026-12-02T10:30:00Z",
+      },
+      draft: null,
+      callback_url: "https://artex.example.com/api/auth/oidc/callback",
+    };
+
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
     const page = Math.max(1, Number(q.get("page")) || 1);

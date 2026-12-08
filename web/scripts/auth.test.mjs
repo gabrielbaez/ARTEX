@@ -286,6 +286,7 @@ test("the sidebar offers admin-only entries to admins and to nobody else", () =>
   const hidden = all.filter((id) => !shown.includes(id));
   assert.deepEqual(Array.from(hidden).sort(), [
     "chat-bridge",
+    "identity",
     "llm",
     "llm-records",
     "logs",

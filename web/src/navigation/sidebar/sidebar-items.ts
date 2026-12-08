@@ -9,6 +9,7 @@ import {
   FolderOpen,
   FolderSync,
   Globe,
+  KeyRound,
   LayoutDashboard,
   type LucideIcon,
   MessageSquare,
@@ -124,6 +125,7 @@ export const sidebarItems: NavGroup[] = [
     items: [
       { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing, adminOnly: true },
       { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send, adminOnly: true },
+      { id: "identity", title: t("Identity"), url: "/system/identity", icon: KeyRound, adminOnly: true },
       { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText, adminOnly: true },
       { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2, adminOnly: true },
     ],
