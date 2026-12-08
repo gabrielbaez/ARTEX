@@ -1994,3 +1994,42 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+// ---- Identity (System -> Identity, /api/admin/identity) ----
+
+// IdentityProvider is a single sign-on provider row as the admin API shows it: every
+// column but the client secret, which is write-only (client_secret_set says whether one is stored).
+export interface IdentityProvider {
+  id: string;
+  state: "draft" | "active";
+  issuer: string;
+  client_id: string;
+  client_secret_set: boolean;
+  redirect_url: string;
+  scopes: string;
+  groups_claim: string;
+  admin_group: string;
+  operator_group: string;
+  approver_group: string;
+  session_ttl_seconds: number;
+  idle_ttl_seconds: number;
+  // Bumped by every save of a draft; the client sends the one it saw back.
+  revision: number;
+  tested_revision: number | null;
+  tested_by_user_id: number | null;
+  // tested_revision is the current revision.
+  tested: boolean;
+  // Username of who passed the test sign-in; null when unknown.
+  tested_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// IdentityConfig is GET /api/admin/identity. mode is "oidc" while single sign-on is active.
+export interface IdentityConfig {
+  mode: "local" | "oidc";
+  active: IdentityProvider | null;
+  draft: IdentityProvider | null;
+  // The exact redirect URI to register at the provider; "" when none is known yet.
+  callback_url: string;
+}

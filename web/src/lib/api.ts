@@ -54,6 +54,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  IdentityConfig,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -1656,4 +1657,8 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  // ---- identity (admin only) ----
+  // The sign-in mode, the active and the draft provider (never with a secret) and the callback URL to register.
+  identity: () => get<IdentityConfig>("/admin/identity"),
 };
