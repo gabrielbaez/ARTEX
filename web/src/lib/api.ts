@@ -55,6 +55,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  IdentityAuditPage,
   IdentityConfig,
   IdentityConnectionTest,
   IdentityDraftInput,
@@ -1683,4 +1684,11 @@ export const api = {
     patch<{ id: number; disabled: boolean }>(`/admin/users/${id}`, { disabled }),
   // Ends every session of the user, the caller's own included.
   adminUserRevokeSessions: (id: number) => post<{ revoked: number }>(`/admin/users/${id}/revoke-sessions`),
+  // Identity audit events, newest first. `before` is the next_before of the previous page; `event` an exact event name.
+  identityAudit: (q: { before?: number | null; limit: number; event?: string }) => {
+    const p = new URLSearchParams({ limit: String(q.limit) });
+    if (q.before) p.set("before", String(q.before));
+    if (q.event) p.set("event", q.event);
+    return get<IdentityAuditPage>(`/admin/identity/audit?${p.toString()}`);
+  },
 };

@@ -22,6 +22,8 @@ import type {
   FindingRetest,
   FindingTraffic,
   FindingTrafficBinding,
+  IdentityAuditEvent,
+  IdentityAuditPage,
   IdentityConfig,
   IdentityProvider,
   IntentAsset,
@@ -1296,6 +1298,100 @@ function mockUsers(m: string, seg: string[], b: Record<string, unknown>): unknow
   return { ok: true };
 }
 
+// A fixed 120-event log, newest first, so paging (50 a page), the event filter and the last page can all be seen.
+const MOCK_AUDIT_TEMPLATES: Partial<IdentityAuditEvent>[] = [
+  { event: "auth.login", actor_username: "ARTEX", subject_username: "ARTEX", client_ip: "10.0.0.7" },
+  {
+    event: "auth.login",
+    outcome: "failure",
+    reason: "bad_credentials",
+    subject_username: "root",
+    client_ip: "203.0.113.9",
+  },
+  {
+    event: "auth.oidc_login",
+    actor_username: "alice@example.com",
+    subject_username: "alice@example.com",
+    client_ip: "10.0.0.21",
+  },
+  { event: "auth.oidc_login", outcome: "failure", reason: "groups", client_ip: "10.0.0.33" },
+  { event: "auth.logout", actor_username: "alice@example.com", client_ip: "10.0.0.21" },
+  {
+    event: "session.revoked",
+    actor_username: "ARTEX",
+    subject_username: "bob@example.com",
+    client_ip: "10.0.0.7",
+    detail: { count: 2 },
+  },
+  { event: "user.disabled", actor_username: "ARTEX", subject_username: "carol@example.com", client_ip: "10.0.0.7" },
+  { event: "user.enabled", actor_username: "ARTEX", subject_username: "carol@example.com", client_ip: "10.0.0.7" },
+  {
+    event: "user.disabled",
+    outcome: "failure",
+    reason: "last_admin",
+    actor_username: "ARTEX",
+    subject_username: "alice@example.com",
+    client_ip: "10.0.0.7",
+  },
+  {
+    event: "identity.draft_saved",
+    actor_username: "ARTEX",
+    client_ip: "10.0.0.7",
+    detail: { revision: 3, changed: true },
+  },
+  { event: "identity.draft_discarded", actor_username: "ARTEX", client_ip: "10.0.0.7" },
+  {
+    event: "identity.test_connection",
+    outcome: "failure",
+    reason: "issuer_mismatch",
+    actor_username: "ARTEX",
+    client_ip: "10.0.0.7",
+    detail: { revision: 3 },
+  },
+  {
+    event: "identity.test_login",
+    actor_username: "alice@example.com",
+    client_ip: "10.0.0.21",
+    detail: { revision: 3, idp_name: "<b>Alice</b>", idp_email: "alice@example.com" },
+  },
+  {
+    event: "identity.activated",
+    actor_username: "alice@example.com",
+    client_ip: "10.0.0.21",
+    detail: { issuer: "https://example.okta.com", client_id: "0oa1b2c3", revision: 3 },
+  },
+  {
+    event: "identity.recovered",
+    actor_username: "host-cli",
+    subject_username: "ARTEX",
+    detail: { was_active: true, created_user: false },
+  },
+];
+const MOCK_AUDIT_BASE = Date.now();
+const mockAuditEvents: IdentityAuditEvent[] = Array.from({ length: 120 }, (_, i) => ({
+  id: 120 - i,
+  at: new Date(MOCK_AUDIT_BASE - i * 7 * 60_000).toISOString(),
+  outcome: "success",
+  actor_user_id: null,
+  actor_username: "",
+  subject_user_id: null,
+  subject_username: "",
+  client_ip: "",
+  reason: "",
+  detail: {},
+  event: "",
+  ...MOCK_AUDIT_TEMPLATES[i % MOCK_AUDIT_TEMPLATES.length],
+}));
+
+function mockAudit(q: URLSearchParams): IdentityAuditPage {
+  const before = Number(q.get("before")) || 0;
+  const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
+  const event = q.get("event") ?? "";
+  const rows = mockAuditEvents.filter((e) => (!before || e.id < before) && (!event || e.event === event));
+  const events = rows.slice(0, limit);
+  return { events, next_before: rows.length > limit ? events[events.length - 1].id : null };
+}
+
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
 
@@ -1361,6 +1457,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       roles: ["admin", "operator", "approver"].map((role) => ({ role, company_id: null, source: "local" })),
     };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
+  if (path === "/admin/identity/audit" && m === "GET") return mockAudit(q);
   if (path.startsWith("/admin/identity")) return mockIdentity(m, path, b);
   if (path.startsWith("/admin/users")) return mockUsers(m, seg, b);
 
