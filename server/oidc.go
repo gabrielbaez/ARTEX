@@ -594,6 +594,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrUnavailable, "the user could not be provisioned")
 		return
 	}
+	// The sign-in replaced the user's provider roles: the sessions the user
+	// already has see them now, not after sessionRecheck.
+	s.sessCache.revokedUser(user.ID)
 	if user.DisabledAt != nil {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
 		return

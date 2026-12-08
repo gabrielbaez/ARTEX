@@ -272,20 +272,22 @@ func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims,
 	return claims, true
 }
 
-// sessionOK reports whether token is a live session (checkSession). A failed
+// sessionOK reports whether token is a live session (checkSession) of a user
+// with at least one role, what a perm.Authenticated route needs. A failed
 // password version read or a failed session lookup rejects the token.
 func (s *Server) sessionOK(token string) bool {
-	p, _ := s.checkSession(token)
-	return p != nil
+	return s.sessionAllows(token, perm.Authenticated)
 }
 
 // Principal is who a request acts as: the user of the session that
-// requireAuth validated. The user's roles are not part of it yet.
+// requireAuth validated, with the global roles the user held when the session
+// was last checked (at most sessionRecheck ago, see sessionActive).
 type Principal struct {
 	UserID      int64
 	Username    string
 	DisplayName string
-	SessionID   string // the token's jti; empty for a legacy token
+	SessionID   string   // the token's jti; empty for a legacy token
+	Roles       []string // global role names (db.RoleAdmin...), never modified
 }
 
 type principalKey struct{}
@@ -331,7 +333,7 @@ func (s *Server) checkSession(token string) (*Principal, error) {
 	if claims.Subject != strconv.FormatInt(u.ID, 10) {
 		return nil, nil
 	}
-	return &Principal{UserID: u.ID, Username: u.Username, DisplayName: u.DisplayName, SessionID: claims.ID}, nil
+	return &Principal{UserID: u.ID, Username: u.Username, DisplayName: u.DisplayName, SessionID: claims.ID, Roles: u.Roles}, nil
 }
 
 // legacyIssuedBefore is when this process started. Tokens without a jti were
@@ -371,7 +373,7 @@ func (s *Server) legacyPrincipal(c *sessionClaims) (*Principal, error) {
 	legacyTokenLog.Do(func() {
 		log.Printf("[auth] accepting session tokens issued before session rows (no session id) until they expire")
 	})
-	return &Principal{UserID: u.ID, Username: u.Username, DisplayName: u.DisplayName}, nil
+	return &Principal{UserID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Roles: u.Roles}, nil
 }
 
 // artexUsername is the seeded break-glass account (migration 0029), the only
@@ -389,6 +391,7 @@ type sessionStore interface {
 	RevokeSession(id string) (bool, error)
 	DeleteExpiredSessions() (int64, error)
 	TouchLastLogin(userID int64) error
+	GlobalRoles(userID int64) ([]string, error)
 }
 
 var errNoSessionStore = errors.New("session store unavailable")
@@ -404,11 +407,14 @@ func (s *Server) sessionStore() sessionStore {
 }
 
 // sessionUser is the owner of a session row: what the cache keeps beside the
-// check, so a request needs no second read for the principal.
+// check, so a request needs no second read for the principal. Roles are read
+// with the row and live as long as the cache entry, so a role change reaches a
+// session within sessionRecheck, or at once after revokedUser.
 type sessionUser struct {
 	ID          int64
 	Username    string
 	DisplayName string
+	Roles       []string
 }
 
 // sessionActive reports whether the session row id exists, is not revoked,
@@ -452,7 +458,7 @@ func (s *Server) sessionActive(id string, idle time.Duration) (sessionUser, bool
 			return sessionUser{}, false, nil
 		}
 	}
-	u := sessionUser{ID: sess.UserID, Username: sess.Username, DisplayName: sess.DisplayName}
+	u := sessionUser{ID: sess.UserID, Username: sess.Username, DisplayName: sess.DisplayName, Roles: sess.Roles}
 	s.sessCache.remember(id, gen, now, sess.ExpiresAt, u)
 	return u, true, nil
 }
@@ -481,7 +487,12 @@ func (s *Server) legacyUser() (sessionUser, bool, error) {
 	if row == nil || row.DisabledAt != nil {
 		return sessionUser{}, false, nil
 	}
-	u := sessionUser{ID: row.ID, Username: row.Username, DisplayName: row.DisplayName}
+	roles, err := store.GlobalRoles(row.ID)
+	if err != nil {
+		logSessionStoreError("role lookup", err)
+		return sessionUser{}, false, err
+	}
+	u := sessionUser{ID: row.ID, Username: row.Username, DisplayName: row.DisplayName, Roles: roles}
 	s.sessCache.remember(legacyCacheKey, gen, now, now.Add(sessionRecheck), u)
 	return u, true, nil
 }
