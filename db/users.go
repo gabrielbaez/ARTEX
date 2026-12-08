@@ -417,12 +417,9 @@ func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAge
 var ErrProviderChanged = errors.New("the active identity provider changed")
 
 // CreateSessionUnderProvider is CreateSession for a single sign-on sign-in
-// that was checked against the active provider providerID at revision. The
-// provider row is read FOR SHARE in the same transaction as the insert, so an
-// activation or a recovery (which write that row) either finish before the
-// check, which then fails with ErrProviderChanged, or wait until the session
-// row is in. Without it a sign-in begun under the old provider could create a
-// session after the provider was replaced.
+// checked against the active provider providerID at revision. The provider row
+// is read FOR SHARE in the transaction of the insert, so an activation or a
+// recovery either finishes first (ErrProviderChanged) or waits for the session.
 func (d *DB) CreateSessionUnderProvider(providerID string, revision int64, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
 	tx, err := d.Begin()
 	if err != nil {

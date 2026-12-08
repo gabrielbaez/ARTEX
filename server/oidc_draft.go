@@ -23,13 +23,11 @@ import (
 // can sign in, before the draft may replace the active provider.
 //
 // It runs like a sign-in (state, nonce, PKCE, the binding cookie, the same
-// callback URL, since the provider accepts only the registered one) with
-// prompt=login, but ends differently: the callback never provisions or links a
-// user, writes a role binding, creates a session or issues a handoff code. A
-// pass records tested_revision and tested_by_user_id on the draft, and the
-// browser goes to /system/identity/?test=<ok|reason>. Nothing the provider sends
-// reaches that URL, a response or a log: the reason is one of the fixed codes
-// below.
+// callback URL) with prompt=login, but the callback never provisions a user,
+// writes a role binding, creates a session or issues a handoff code. A pass
+// records tested_revision and tested_by_user_id on the draft, and the browser
+// goes to /system/identity/?test=<ok|reason>, one of the fixed codes below:
+// nothing the provider sends reaches that URL, a response or a log.
 const oidcTestPage = "/system/identity/?test="
 
 // The codes of ?test=<code> besides "ok". The first four are the ssoErr codes
@@ -114,10 +112,9 @@ func (s *Server) adminIdentityTestLogin(w http.ResponseWriter, r *http.Request) 
 }
 
 // oidcTestEnd finishes a test sign-in: it clears the binding cookie, audits the
-// outcome as identity.test_login and redirects the browser to the identity
-// page with the code (reason "" is a pass). The audit event names the admin who
-// started the test and, once the ID token verified, the name and email the
-// provider gave the account (cleaned and cut by db.AppendAudit), never a token.
+// outcome as identity.test_login (the admin who started it and, once the ID
+// token verified, the name and email the provider gave; never a token) and
+// redirects the browser to the identity page with the code ("" reason: a pass).
 func (s *Server) oidcTestEnd(w http.ResponseWriter, r *http.Request, tx *oidcTx, revision int64, reason string, idp map[string]any) {
 	oidcSetCookie(w, tx.cookie, "", -1)
 	detail := map[string]any{"revision": revision}

@@ -8,9 +8,8 @@ import (
 )
 
 // The identity provider draft: edited, tested and activated through the admin
-// API. A provider is in one of two rows at most per state (migration 9001): the
-// active one sign-in uses, and a draft that becomes the active one only after a
-// test sign-in passed at its current revision.
+// API. At most one row is active (the one sign-in uses) and one is a draft,
+// which becomes the active one only after a test sign-in passed at its revision.
 
 // AuditEventActivated is the audit event of a provider replacing the active
 // one; ActivateDraft writes it in its own transaction.
@@ -23,14 +22,12 @@ var (
 	// ErrNotTested: there is no draft at this revision that this user tested.
 	ErrNotTested = errors.New("the draft was not tested at this revision by this user")
 	// ErrSecretRequired: the issuer or client ID differs from the row the stored
-	// client secret belongs to, and no new secret was given. The stored secret
-	// is never carried over to another issuer or client.
+	// client secret belongs to, and no new secret was given.
 	ErrSecretRequired = errors.New("the client secret must be entered again when the issuer or client ID changes")
 )
 
 // lockProviders serialises the writers of identity_providers (draft saves,
-// discards, activation, recovery): each starts with it, so the row checks that
-// follow cannot interleave. SHARE ROW EXCLUSIVE does not block plain readers.
+// discards, activation, recovery); it does not block plain readers.
 const lockProviders = `LOCK TABLE identity_providers IN SHARE ROW EXCLUSIVE MODE`
 
 // ProviderSettings are the fields of a provider an admin edits. The client
@@ -86,15 +83,15 @@ func (d *DB) GetDraftProvider() (*IdentityProvider, error) {
 // never a value).
 //
 // revision is the draft revision the caller saw, 0 for none. With no draft a
-// revision of 0 creates one, seeded from the active provider (its client secret
-// included, so editing one field does not mean typing the secret again), and
-// in as the settings; with a draft, revision must be its revision. Anything
-// else, or a draft created by someone else meanwhile, is ErrDraftStale and
-// nothing is written. Every save bumps the revision and clears the test
-// (tested_revision, tested_by_user_id): what was tested is not what is saved.
+// revision of 0 creates one from in, seeded from the active provider; with a
+// draft, revision must be its revision. Anything else, or a draft created by
+// someone else meanwhile, is ErrDraftStale and nothing is written. Every save
+// bumps the revision and clears the test (what was tested is not what is saved).
 //
 // A secret that is not empty replaces the stored one (sealed like every secret
-// column); an empty one keeps it.
+// column). An empty one keeps the stored one (the active provider's, for a new
+// draft) only while the issuer and client ID are those of the row it came from;
+// otherwise ErrSecretRequired.
 func (d *DB) SaveDraft(revision int64, in ProviderSettings, secret string) (*IdentityProvider, []string, error) {
 	tx, err := d.Begin()
 	if err != nil {

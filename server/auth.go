@@ -685,13 +685,11 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, i
 	return s.issueSessionUnder(r, version, u, ttl, idle, nil)
 }
 
-// errProviderChanged: the active identity provider was replaced or recovered
-// between the check of a single sign-on callback and the session row.
+// errProviderChanged: the active provider was replaced between a callback's check and its session row.
 var errProviderChanged = errors.New("the identity provider changed during the sign-in")
 
 // issueSessionUnder is issueSession; with p (single sign-on) the session row is
-// created only while p is still the active provider at the same revision, in
-// one transaction with the check (db.CreateSessionUnderProvider).
+// created only while p is still the active provider (db.CreateSessionUnderProvider).
 func (s *Server) issueSessionUnder(r *http.Request, version int64, u *db.User, ttl, idle time.Duration, p *db.IdentityProvider) (string, error) {
 	store := s.sessionStore()
 	if store == nil {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,14 +15,10 @@ import (
 
 // The identity provider admin API (all perm.Admin, under /api/admin/identity):
 // read the configuration, edit a draft, test its connection, test a sign-in
-// with it and activate it. See oidc_draft.go for the test sign-in.
-//
-// There is no way back to password sign-in from here: that is the host command
-// (artex -identity-recover). Replacing the active provider with a draft that
-// passed a test is allowed.
-//
-// The client secret is written and never read: no response, log line or audit
-// event holds it.
+// with it (oidc_draft.go) and activate it. There is no way back to password
+// sign-in from here: that is the host command (artex -identity-recover). The
+// client secret is written and never read: no response, log line or audit event
+// holds it.
 const (
 	auditEventDraftSaved     = "identity.draft_saved"
 	auditEventDraftDiscarded = "identity.draft_discarded"
@@ -29,8 +26,7 @@ const (
 	auditEventTestLogin      = "identity.test_login"
 	auditEventActivated      = db.AuditEventActivated
 
-	// oidcCallbackPath is the one path the provider redirects to; the provider
-	// accepts only the registered address.
+	// oidcCallbackPath is the one path the provider redirects to.
 	oidcCallbackPath = "/api/auth/oidc/callback"
 
 	// Bounds of the session lifetimes a provider may set. The idle limit has
@@ -114,9 +110,8 @@ func (s *Server) draftAt(w http.ResponseWriter, pg *db.DB, revision int64) (*db.
 }
 
 // callbackURL is the address to register at the provider: the redirect URL of
-// the draft, else of the active provider, else the configured public base URL
-// (the notification setting) with the callback path, else "". It is never built
-// from the request.
+// the draft, else of the active provider, else the public base URL setting with
+// the callback path, else "". It is never built from the request.
 func (s *Server) callbackURL(pg *db.DB, active, draft *db.IdentityProvider) string {
 	for _, p := range []*db.IdentityProvider{draft, active} {
 		if p != nil && p.RedirectURL != "" {
@@ -241,21 +236,14 @@ func httpsIssuer(raw string) bool {
 	return ok
 }
 
-// validCallback: the redirect URL is https, or http only for a loopback host
-// (the code and state travel in it), and its path is the callback path.
+// validCallback: an https URL (http only for a loopback host: the code and
+// state travel in it) whose path is the callback path.
 func validCallback(raw string) bool {
 	u, ok := bareURL(raw, "http", "https")
 	if !ok || u.Path != oidcCallbackPath {
 		return false
 	}
-	if u.Scheme == "http" {
-		switch u.Hostname() {
-		case "localhost", "127.0.0.1", "::1":
-		default:
-			return false
-		}
-	}
-	return true
+	return u.Scheme == "https" || slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())
 }
 
 // validScopes: scopes (already separated by single spaces) include openid and

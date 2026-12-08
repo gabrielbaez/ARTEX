@@ -612,8 +612,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	idle := max(time.Duration(p.IdleTTLSeconds)*time.Second, oidcMinIdle)
-	// The provider was checked at the top; issueSessionUnder checks it again,
-	// in the transaction that creates the session row.
+	// Checked again in the transaction that creates the session row.
 	session, err := s.issueSessionUnder(r, version, user, time.Duration(p.SessionTTLSeconds)*time.Second, idle, p)
 	if errors.Is(err, errAccountDisabled) {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")

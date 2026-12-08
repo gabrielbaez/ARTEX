@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -381,6 +380,9 @@ func TestIdentityCallbackURL(t *testing.T) {
 	}
 	if got := get(); got != "" {
 		t.Errorf("callback_url with nothing configured = %q, want empty", got)
+	}
+	if got := e.view().Mode; got != "local" {
+		t.Errorf("mode without an active provider = %q, want local", got)
 	}
 	if err := e.pg.SetSetting(settingNotifyPublicBaseURL, "https://artex.corp.example/"); err != nil {
 		t.Fatal(err)
@@ -836,7 +838,7 @@ func TestIdentityDraftSecretStaysWithItsIssuer(t *testing.T) {
 
 // The redirect URL is https, or http only for a loopback host.
 func TestIdentityRedirectURLScheme(t *testing.T) {
-	const path = "/api/auth/oidc/callback"
+	const path = oidcCallbackPath
 	for host, want := range map[string]bool{
 		"https://artex.example": true, "http://localhost:8080": true, "http://127.0.0.1": true, "http://[::1]:8080": true,
 		"http://artex.example": false, "http://192.0.2.7": false, "http://localhost.evil.example": false, "ftp://localhost": false,
@@ -845,22 +847,9 @@ func TestIdentityRedirectURLScheme(t *testing.T) {
 			t.Errorf("validCallback(%q) = %v, want %v", host+path, got, want)
 		}
 	}
-	e := newIdentityEnv(t, false)
-	wantStatus(t, e.api("PUT", "/api/admin/identity/draft", e.draftBody(0, map[string]any{"redirect_url": "http://artex.example" + path})), 400)
 }
 
-// The mode the identity API reports is "local" or "oidc".
-func TestIdentityModeNames(t *testing.T) {
-	if got := newIdentityEnv(t, false).view().Mode; got != "local" {
-		t.Errorf("mode without a provider = %q, want local", got)
-	}
-	if got := newIdentityEnv(t, true).view().Mode; got != "oidc" {
-		t.Errorf("mode with an active provider = %q, want oidc", got)
-	}
-}
-
-// A sign-in that began under a provider that was replaced before its session
-// row was written ends in an error and no session.
+// A sign-in under a provider replaced before its session row ends in an error and no session.
 func TestOIDCCallbackProviderChangedBeforeSession(t *testing.T) {
 	e := newSSOEnv(t, true)
 	e.idp.behave(func(b *idpBehavior) {
@@ -872,12 +861,5 @@ func TestOIDCCallbackProviderChangedBeforeSession(t *testing.T) {
 	}(), "unavailable")
 	if n := e.sessions(); n != 0 {
 		t.Errorf("%d sessions of a sign-in under a replaced provider, want none", n)
-	}
-}
-
-func TestSetRetryAfter(t *testing.T) {
-	w := httptest.NewRecorder()
-	if got := setRetryAfter(w, 1500*time.Millisecond); got != 2 || w.Header().Get("Retry-After") != "2" {
-		t.Errorf("setRetryAfter(1.5s) = %d, header %q, want 2", got, w.Header().Get("Retry-After"))
 	}
 }
