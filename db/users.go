@@ -280,6 +280,66 @@ func (d *DB) DisableUser(id int64) (ok bool, err error) {
 	return true, tx.Commit()
 }
 
+// EnableUser clears disabled_at. ok is false when the user does not exist.
+// The sessions DisableUser revoked stay revoked: the user signs in again.
+func (d *DB) EnableUser(id int64) (ok bool, err error) {
+	res, err := d.Exec(`UPDATE users SET disabled_at=NULL, updated_at=now() WHERE id=$1`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// AdminUser is one row of the users admin list: who the user is, the global
+// roles it holds, and its live sessions.
+type AdminUser struct {
+	ID          int64      `json:"id"`
+	Username    string     `json:"username"`
+	DisplayName string     `json:"display_name"`
+	Email       *string    `json:"email"`
+	Source      string     `json:"source"` // "oidc" when linked to an identity at a provider, else "local"
+	Roles       []string   `json:"roles"`  // global roles, the most privileged first; never null
+	Disabled    bool       `json:"disabled"`
+	BreakGlass  bool       `json:"is_break_glass"`
+	LastLoginAt *time.Time `json:"last_login_at"`
+	// ActiveSessions counts the sessions that are not revoked and have not expired.
+	ActiveSessions int `json:"active_sessions"`
+}
+
+// ListUsersAdmin returns every user, disabled ones included, by username, in
+// one query.
+func (d *DB) ListUsersAdmin() ([]AdminUser, error) {
+	rows, err := d.Query(`SELECT u.id, u.username, u.display_name, u.email,
+  EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id), ` + globalRolesSQL + `,
+  u.disabled_at IS NOT NULL, u.is_break_glass, u.last_login_at,
+  (SELECT count(*) FROM user_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now())
+FROM users u ORDER BY lower(u.username), u.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AdminUser{}
+	for rows.Next() {
+		var u AdminUser
+		var linked bool
+		var roles string
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &linked, &roles, &u.Disabled, &u.BreakGlass,
+			&u.LastLoginAt, &u.ActiveSessions); err != nil {
+			return nil, err
+		}
+		u.Source = UserSourceLocal
+		if linked {
+			u.Source = UserSourceOIDC
+		}
+		if u.Roles = splitRoles(roles); u.Roles == nil {
+			u.Roles = []string{}
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // LinkIdentity links the account subject at identity provider providerID to
 // the user. An identity belongs to one user only: linking one that is already
 // linked, to this user or another, returns ErrIdentityLinked. Callers must
