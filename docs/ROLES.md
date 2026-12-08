@@ -29,7 +29,8 @@ The server enforces every rule below. The console hides or disables controls to 
 
 | Area | Admin | Approver | Operator |
 |---|---|---|---|
-| **Tasks**: create, run, pause, resume, stop, delete, archive | ✅ * | ✅ * | ✅ |
+| **Tasks**: create, run, pause, resume, stop, archive | ✅ * | ✅ * | ✅ |
+| Tasks: **delete** (one, or in a bulk delete) | ✅ any task | only tasks they created | only tasks they created |
 | Task credentials (add, remove; passwords are masked when read back) | ✅ * | ✅ * | ✅ |
 | Task allow rules (on a task, a template or a task rule); target gate on→off on a task or chat | ❌ unless also Approver | ✅ | ❌ |
 | Start a task from a template that carries allow rules | ❌ unless also Approver | ✅ | ❌ |
@@ -57,6 +58,8 @@ The server enforces every rule below. The console hides or disables controls to 
 
 \* Any role can do everyday operator work (tasks, chats, browsing). Holding Admin or Approver alone still counts as being signed in with a role.
 
+Deleting a task is the one task action that is not shared: only the task's **creator** or an **admin** may do it, and the server checks that on every delete. A task with no recorded creator (made before attribution was recorded, by an agent or a trigger, or whose creator's account was deleted) is **admin-only**: nobody is guessed to own it. Whoever last started a task does not own it. A bulk delete skips the tasks the caller may not delete and reports them.
+
 ## RACI for key activities
 
 R = Responsible (does it) · A = Accountable (owns the decision) · C = Consulted · I = Informed
@@ -68,6 +71,7 @@ R = Responsible (does it) · A = Accountable (owns the decision) · C = Consulte
 | Grant or remove a person's access (Okta group membership) | A | I | I | **R** |
 | Cut a person's access at once (disable the user or revoke their sessions) | **A/R** | I | I | I |
 | Create and run an engagement task or chat | I | C | **A/R** | |
+| Delete a task (its creator, or an admin for any task; tasks with no creator: admin only) | **A/R** | R (own tasks) | R (own tasks) | |
 | Decide what a task may reach (scope, allow rules, intercept decisions) | I | **A/R** | C | |
 | Turn a task's target gate off | | **A/R** | C | |
 | Write global intercept rules and exemptions | **A/R** | C | I | |
