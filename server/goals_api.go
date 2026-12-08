@@ -32,6 +32,10 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 // addGoal manually adds one goal: persist it (under the task root's spawns edge) → record
 // a "goal added" trigger to wake the planner → revive the task so it re-judges completion against the new goal.
 func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -68,8 +72,8 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 	if of, _ := t.Store.OriginFactID(); of > 0 && id > 0 {
 		_ = t.Store.Link(of, db.RelSpawns, id) // goal descends from the task root (origin fact)
 	}
-	t.NotifyGoal([]string{text})     // record a "human added a goal: …" trigger and wake the planner
-	s.reviveTask(t, s.humanActor(r)) // pull a completed/paused task back to running
+	t.NotifyGoal([]string{text}) // record a "human added a goal: …" trigger and wake the planner
+	s.reviveTask(t, by)          // pull a completed/paused task back to running
 	node, _ := t.Store.GetNode(id)
 	if node == nil {
 		writeErr(w, 500, "failed to read the goal back after writing")
@@ -81,6 +85,10 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 // editGoal manually edits a goal's text (and vulnclass): update the store → record a "user
 // changed the goal from old to new" trigger to wake the planner → revive the task so it adjusts direction.
 func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -125,7 +133,7 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.NotifyGoalEdited(oldText, text) // record a "human changed the goal from old to new" trigger and wake the planner
-	s.reviveTask(t, s.humanActor(r))  // same as add: revive the task to re-judge the new goal
+	s.reviveTask(t, by)               // same as add: revive the task to re-judge the new goal
 	updated, _ := t.Store.GetNode(gid)
 	if updated == nil {
 		writeErr(w, 500, "failed to read the goal back after update")

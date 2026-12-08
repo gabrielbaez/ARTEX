@@ -94,6 +94,10 @@ func (s *Server) findingGroups(w http.ResponseWriter, r *http.Request) {
 // original task. The DB write validates and links the live finding node; task
 // admission then revives or queues the task through the shared concurrency path.
 func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
 		writeErr(w, 400, "bad finding id")
@@ -161,7 +165,7 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	queued, err := s.admitTaskBy(t, "resume", s.humanActor(r))
+	queued, err := s.admitTaskBy(t, "resume", by)
 	if err != nil {
 		if rollbackErr := t.Store.DiscardOpenIntent(intentID); rollbackErr != nil {
 			err = errors.Join(err, fmt.Errorf("discard follow-up intent %d: %w", intentID, rollbackErr))
