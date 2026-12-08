@@ -404,17 +404,28 @@ func (s *UserSession) Active(now time.Time) bool {
 	return s.RevokedAt == nil && !s.UserDisabled && now.Before(s.ExpiresAt)
 }
 
+// SessionSeed is the session row of a sign-in, made by the caller.
+type SessionSeed struct {
+	ID                  string
+	ExpiresAt           time.Time
+	UserAgent, ClientIP string
+}
+
 // CreateSession records a new session for an existing, enabled user
 // (ErrUserDisabled otherwise). The caller generates id (the token's jti)
 // from a cryptographic random source. userAgent is cut to
 // SessionUserAgentMax and clientIP to SessionClientIPMax bytes.
 func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
+	return createSession(d.DB, id, userID, expiresAt, userAgent, clientIP)
+}
+
+func createSession(q rowQuerier, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
 	if id == "" {
 		return nil, ErrSessionIDNeeded
 	}
 	s := UserSession{ID: id, UserID: userID, ExpiresAt: expiresAt,
 		UserAgent: cutUTF8(userAgent, SessionUserAgentMax), ClientIP: cutUTF8(clientIP, SessionClientIPMax)}
-	err := d.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
+	err := q.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
 SELECT $1, id, $3, $4, $5 FROM users WHERE id=$2 AND disabled_at IS NULL
 RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.UserAgent, s.ClientIP).Scan(
 		&s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt)

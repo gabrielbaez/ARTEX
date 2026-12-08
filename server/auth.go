@@ -689,16 +689,11 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, i
 	if u.DisabledAt != nil {
 		return "", errAccountDisabled
 	}
-	if _, err := store.DeleteExpiredSessions(); err != nil {
-		logSessionStoreError("deleting expired sessions", err)
-	}
-	jti, err := newSessionID()
+	seed, err := s.newSessionSeed(r, store, ttl)
 	if err != nil {
 		return "", err
 	}
-	// NumericDate keeps whole seconds; the row gets the same instant.
-	exp := time.Now().Add(ttl).Truncate(time.Second)
-	if _, err := store.CreateSession(jti, u.ID, exp, sessionUserAgent(r), clientIP(r, s.trustedProxies)); err != nil {
+	if _, err := store.CreateSession(seed.ID, u.ID, seed.ExpiresAt, seed.UserAgent, seed.ClientIP); err != nil {
 		// db.ErrUserDisabled covers a missing user too; the user was read
 		// just above, so here it means disabled (or deleted) since then.
 		if errors.Is(err, db.ErrUserDisabled) {
@@ -706,11 +701,32 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, i
 		}
 		return "", err
 	}
-	if err := store.TouchLastLogin(u.ID); err != nil {
+	return s.signNewSession(store, version, u.ID, seed, idle)
+}
+
+// newSessionSeed deletes the expired rows and returns the id and expiry of a
+// session that lives ttl, with the client's user agent and address.
+func (s *Server) newSessionSeed(r *http.Request, store sessionStore, ttl time.Duration) (db.SessionSeed, error) {
+	if _, err := store.DeleteExpiredSessions(); err != nil {
+		logSessionStoreError("deleting expired sessions", err)
+	}
+	jti, err := newSessionID()
+	if err != nil {
+		return db.SessionSeed{}, err
+	}
+	// NumericDate keeps whole seconds; the row gets the same instant.
+	return db.SessionSeed{ID: jti, ExpiresAt: time.Now().Add(ttl).Truncate(time.Second),
+		UserAgent: sessionUserAgent(r), ClientIP: clientIP(r, s.trustedProxies)}, nil
+}
+
+// signNewSession returns the token of the session row seed, which exists
+// already, for userID.
+func (s *Server) signNewSession(store sessionStore, version, userID int64, seed db.SessionSeed, idle time.Duration) (string, error) {
+	if err := store.TouchLastLogin(userID); err != nil {
 		logSessionStoreError("recording the last login", err)
 	}
 	// The only call of signSessionJWT: the row exists before the token.
-	return signSessionJWT(s.jwtKey, version, u.ID, jti, exp, idle)
+	return signSessionJWT(s.jwtKey, version, userID, seed.ID, seed.ExpiresAt, idle)
 }
 
 var errAccountDisabled = errors.New("account is disabled")
