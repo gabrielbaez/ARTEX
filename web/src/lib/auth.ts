@@ -1,13 +1,15 @@
 const TOKEN_KEY = "artex_token";
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
+// CurrentUser is the signed-in user, exactly as GET /api/auth/me answers
+// (api.me, use-current-user). Nothing here is read from the token.
 export interface CurrentUser {
-  id: string;
-  name: string;
+  id: number;
   username: string;
-  email: string;
-  avatar: string;
-  role: string;
+  display_name: string;
+  email: string | null;
+  source: string;
+  is_break_glass: boolean;
 }
 
 // clearTokenCookie expires the route-guard cookie with the same attributes
@@ -46,21 +48,5 @@ export const auth = {
   clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
     clearTokenCookie();
-  },
-
-  // Parse the current user from the JWT payload's sub field; display only, no signature verification.
-  getCurrentUser(): CurrentUser | null {
-    const token = this.getToken();
-    if (!token) return null;
-    try {
-      const parts = token.split(".");
-      if (parts.length !== 3) return null;
-      // base64url → base64
-      const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-      const username: string = payload.sub ?? "ARTEX";
-      return { id: "1", name: username, username, email: "", avatar: "", role: "operator" };
-    } catch {
-      return null;
-    }
   },
 };

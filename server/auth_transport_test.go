@@ -12,7 +12,7 @@ func TestSessionTokenNeverAuthenticatesFromURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	h := s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	for _, path := range []string{"/api/tasks", "/api/logs/stream", "/api/exploration/activity/stream?task=1", "/api/side-questions/1/events", "/api/browser/stream"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			t.Run(method+path, func(t *testing.T) {
