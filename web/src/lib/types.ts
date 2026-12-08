@@ -2033,3 +2033,28 @@ export interface IdentityConfig {
   // The exact redirect URI to register at the provider; "" when none is known yet.
   callback_url: string;
 }
+
+// IdentityDraftInput is the body of PUT /api/admin/identity/draft: every editable field, and the revision of
+// the draft the caller saw (0 for none). An empty client_secret keeps the stored one.
+export interface IdentityDraftInput {
+  revision: number;
+  issuer: string;
+  client_id: string;
+  client_secret: string;
+  redirect_url: string;
+  scopes: string;
+  groups_claim: string;
+  admin_group: string;
+  operator_group: string;
+  approver_group: string;
+  session_ttl_seconds: number;
+  idle_ttl_seconds: number;
+}
+
+// IdentityConnectionTest is the answer of POST /api/admin/identity/draft/test: whether the provider could be
+// reached and used (discovery only, no credentials), a fixed reason code and a sentence on what to fix.
+export interface IdentityConnectionTest {
+  ok: boolean;
+  reason: string;
+  detail: string;
+}

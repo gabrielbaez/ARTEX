@@ -6,15 +6,25 @@ export function getToken(): string | null {
   return localStorage.getItem("artex_token");
 }
 
+// ErrorBody is what an error response carries besides its {error}: the request field a 400 is about, a fixed
+// reason code and a sentence on what to fix, as the identity admin API writes them.
+export type ErrorBody = { field?: string; reason?: string; detail?: string };
+
 // ApiError is what http() throws for a non-2xx response: the message is the
 // server's {error} (or "METHOD path: status"), and status lets callers tell
-// failures apart.
+// failures apart. field, reason and detail are the body's, when it has them.
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  field?: string;
+  reason?: string;
+  detail?: string;
+  constructor(message: string, status: number, body: ErrorBody = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.field = body.field;
+    this.reason = body.reason;
+    this.detail = body.detail;
   }
 }
 
@@ -28,16 +38,22 @@ export class ForbiddenError extends ApiError {
   }
 }
 
+// errorPayload reads a JSON error response: its {error} text, and the field, reason and detail it may carry.
+// Anything that is not a non-blank string is left out, as is a body that is not JSON.
+export async function errorPayload(r: Response): Promise<ErrorBody & { error?: string }> {
+  try {
+    const p = (await r.json()) as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+    return { error: text(p.error), field: text(p.field), reason: text(p.reason), detail: text(p.detail) };
+  } catch {
+    return {};
+  }
+}
+
 // errorMessage returns the server's {error} text, or fallback for an empty or
 // non-JSON error response.
 export async function errorMessage(r: Response, fallback: string): Promise<string> {
-  try {
-    const payload = (await r.json()) as { error?: unknown };
-    if (typeof payload.error === "string" && payload.error.trim()) return payload.error.trim();
-  } catch {
-    // Keep the fallback.
-  }
-  return fallback;
+  return (await errorPayload(r)).error ?? fallback;
 }
 
 // apiFetch sends a request to /api<path> with the session token. Every API

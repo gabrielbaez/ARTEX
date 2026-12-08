@@ -5,7 +5,7 @@ import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
-import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
+import { ApiError, apiFetch, errorMessage, errorPayload, getToken } from "@/lib/api-fetch";
 import { type CurrentUser, clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
@@ -55,6 +55,9 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   IdentityConfig,
+  IdentityConnectionTest,
+  IdentityDraftInput,
+  IdentityProvider,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -169,7 +172,8 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!r.ok) {
-    throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
+    const body = await errorPayload(r);
+    throw new ApiError(body.error ?? `${init?.method ?? "GET"} ${path}: ${r.status}`, r.status, body);
   }
   // The global posture banner reads the committed state immediately after task
   // changes, including the target-gate switch supplied by the task UI.
@@ -1661,4 +1665,14 @@ export const api = {
   // ---- identity (admin only) ----
   // The sign-in mode, the active and the draft provider (never with a secret) and the callback URL to register.
   identity: () => get<IdentityConfig>("/admin/identity"),
+  // Creates the draft (seeded from the active provider) or updates it; 400 {field}, 409 when the draft is not at the revision sent.
+  identitySaveDraft: (input: IdentityDraftInput) => put<IdentityProvider>("/admin/identity/draft", input),
+  identityDiscardDraft: () => del<{ discarded: boolean }>("/admin/identity/draft"),
+  // Reachability of the saved draft's provider only; it never marks the draft tested.
+  identityTestConnection: () => post<IdentityConnectionTest>("/admin/identity/draft/test"),
+  // Starts a test sign-in of the draft at this revision; the page goes to authorize_url (a full-page redirect).
+  identityTestLogin: (revision: number) =>
+    post<{ authorize_url: string }>("/admin/identity/draft/test-login", { revision }),
+  // 409 unless the draft is at this revision and the signed-in admin passed a test sign-in for it.
+  identityActivate: (revision: number) => post<{ mode: "oidc" }>("/admin/identity/activate", { revision }),
 };

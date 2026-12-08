@@ -324,6 +324,26 @@ test("other errors from http() are unchanged", async () => {
   assert.equal(b.window.location.href, "/tasks");
 });
 
+test("an error from http() carries the field, reason and detail of the body when it has them", async () => {
+  const b = browser(() => ({
+    status: 400,
+    body: '{"error":"The client secret is required","field":"client_secret","reason":" stale ","detail":"Enter it again","extra":1}',
+  }));
+  await assert.rejects(b.http("/admin/identity/draft", { method: "PUT", body: "{}" }), (e) => {
+    assert.ok(e instanceof b.ApiError);
+    assert.equal(e.status, 400);
+    assert.equal(e.message, "The client secret is required");
+    assert.deepEqual([e.field, e.reason, e.detail], ["client_secret", "stale", "Enter it again"]);
+    return true;
+  });
+  // A body with none of them leaves them undefined, and a non-string value is ignored.
+  const plain = browser(() => ({ status: 409, body: '{"error":"busy","field":3}' }));
+  await assert.rejects(plain.http("/tasks"), (e) => {
+    assert.deepEqual([e.message, e.field, e.reason, e.detail], ["busy", undefined, undefined, undefined]);
+    return true;
+  });
+});
+
 test("openSSE wires the token getter and clearSession into SSEStream", () => {
   const b = browser(() => assert.fail("no request expected"));
   b.openSSE("/events");
