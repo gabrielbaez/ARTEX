@@ -36,6 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAdminGate } from "@/hooks/use-current-user";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Agent, AgentTrigger, Tool } from "@/lib/types";
@@ -79,6 +80,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const { mcp, skills, tools, settings } = state.catalog;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
+  const { isAdmin, title: adminTitle } = useAdminGate();
   const setForm = (patch: Partial<AgentEditorForm>) => dispatch({ type: "formFieldChanged", patch });
 
   React.useEffect(() => {
@@ -292,10 +294,11 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         {isCustom && <TabsTrigger value="triggers">{t("Triggers")}</TabsTrigger>}
       </TabsList>
 
-      <AdminFieldset>
-        {/* config + prompt */}
-        <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <div className="grid gap-4">
+      {/* config + prompt. Only the editing controls are admin-only: the preview and
+          the version history stay usable by everyone, as their endpoints are. */}
+      <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+        <div className="grid gap-4">
+          <AdminFieldset>
             {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
               <div className="grid gap-3 rounded-md border p-3">
                 {showLLM && (
@@ -445,184 +448,186 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               placeholder={t("Leave empty to use the built-in default prompt")}
               onChange={(e) => setForm({ prompt: e.target.value })}
             />
+          </AdminFieldset>
 
-            <div className="flex flex-wrap gap-2">
-              <Dialog>
-                <DialogTrigger asChild>
-                  <Button variant="outline" size="sm" onClick={doPreview}>
-                    <EyeIcon /> {t("Render preview")}
-                  </Button>
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-2xl">
-                  <DialogHeader>
-                    <DialogTitle>{t("Render preview")}</DialogTitle>
-                    <DialogDescription>
-                      {t("All {var} have been replaced by the backend with sample values.", { var: "{{.Var}}" })}
-                    </DialogDescription>
-                  </DialogHeader>
-                  <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-3">
-                    <Markdown text={preview} />
-                  </div>
-                </DialogContent>
-              </Dialog>
-              <Button size="sm" onClick={savePrompt}>
-                <SaveIcon /> {t("Save as new version")}
-              </Button>
-              <Button variant="outline" size="sm" onClick={resetPrompt}>
-                <RotateCcwIcon /> {t("Restore default")}
-              </Button>
-            </div>
+          <div className="flex flex-wrap gap-2">
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="outline" size="sm" onClick={doPreview}>
+                  <EyeIcon /> {t("Render preview")}
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>{t("Render preview")}</DialogTitle>
+                  <DialogDescription>
+                    {t("All {var} have been replaced by the backend with sample values.", { var: "{{.Var}}" })}
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-3">
+                  <Markdown text={preview} />
+                </div>
+              </DialogContent>
+            </Dialog>
+            <Button size="sm" onClick={savePrompt} disabled={!isAdmin} title={adminTitle}>
+              <SaveIcon /> {t("Save as new version")}
+            </Button>
+            <Button variant="outline" size="sm" onClick={resetPrompt} disabled={!isAdmin} title={adminTitle}>
+              <RotateCcwIcon /> {t("Restore default")}
+            </Button>
+          </div>
 
-            <Separator />
-            <div className="grid gap-2">
-              <Label className="text-muted-foreground text-xs">{t("Version history")}</Label>
-              <ul className="grid gap-1">
-                {versions.map((ver, i) => (
-                  <li
-                    key={ver.version}
-                    className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
+          <Separator />
+          <div className="grid gap-2">
+            <Label className="text-muted-foreground text-xs">{t("Version history")}</Label>
+            <ul className="grid gap-1">
+              {versions.map((ver, i) => (
+                <li
+                  key={ver.version}
+                  className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
+                >
+                  <span className="font-mono shrink-0">v{ver.version}</span>
+                  {i === 0 && (
+                    <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
+                      {t("Current")}
+                    </Badge>
+                  )}
+                  <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
+                  {ver.ts && (
+                    <span className="text-muted-foreground/60 shrink-0 tabular-nums">
+                      {new Date(ver.ts).toLocaleDateString(intlLocale, {
+                        month: "2-digit",
+                        day: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-6 shrink-0"
+                    onClick={() => dispatch({ type: "versionDialogsChanged", patch: { viewing: ver } })}
+                    aria-label={t("View version")}
+                    title={t("View version")}
                   >
-                    <span className="font-mono shrink-0">v{ver.version}</span>
-                    {i === 0 && (
-                      <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
-                        {t("Current")}
-                      </Badge>
-                    )}
-                    <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
-                    {ver.ts && (
-                      <span className="text-muted-foreground/60 shrink-0 tabular-nums">
-                        {new Date(ver.ts).toLocaleDateString(intlLocale, {
-                          month: "2-digit",
-                          day: "2-digit",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                    )}
+                    <EyeIcon className="size-3" />
+                  </Button>
+                  {i > 0 && versions[0] && (
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       className="size-6 shrink-0"
-                      onClick={() => dispatch({ type: "versionDialogsChanged", patch: { viewing: ver } })}
-                      aria-label={t("View version")}
-                      title={t("View version")}
+                      onClick={() => dispatch({ type: "versionDialogsChanged", patch: { diffing: ver } })}
+                      aria-label={t("Compare with current")}
+                      title={t("Compare with current")}
                     >
-                      <EyeIcon className="size-3" />
-                    </Button>
-                    {i > 0 && versions[0] && (
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="size-6 shrink-0"
-                        onClick={() => dispatch({ type: "versionDialogsChanged", patch: { diffing: ver } })}
-                        aria-label={t("Compare with current")}
-                        title={t("Compare with current")}
-                      >
-                        <GitCompareIcon className="size-3" />
-                      </Button>
-                    )}
-                  </li>
-                ))}
-                {versions.length === 0 && (
-                  <li className="text-muted-foreground text-xs">
-                    {t("(no saved versions; using the built-in default)")}
-                  </li>
-                )}
-              </ul>
-            </div>
-
-            {/* view-version dialog */}
-            <Dialog
-              open={!!viewVer}
-              onOpenChange={(o) => {
-                if (!o) dispatch({ type: "versionDialogsChanged", patch: { viewing: null } });
-              }}
-            >
-              <DialogContent className="sm:max-w-2xl">
-                <DialogHeader>
-                  <DialogTitle>
-                    v{viewVer?.version}
-                    {viewVer?.version === versions[0]?.version && (
-                      <Badge variant="secondary" className="ml-2 px-1.5 py-0 align-middle">
-                        {t("Current")}
-                      </Badge>
-                    )}
-                  </DialogTitle>
-                  <DialogDescription>
-                    {viewVer?.note || t("(no note)")}
-                    {viewVer?.ts && (
-                      <span className="ml-2 text-muted-foreground/60">
-                        {new Date(viewVer.ts).toLocaleString(intlLocale)}
-                      </span>
-                    )}
-                  </DialogDescription>
-                </DialogHeader>
-                <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
-                  {viewVer?.template_text || t("(empty)")}
-                </pre>
-                <div className="flex gap-2 justify-end">
-                  {viewVer && viewVer.version !== versions[0]?.version && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        if (viewVer) dispatch({ type: "viewedVersionCompared" });
-                      }}
-                    >
-                      <GitCompareIcon className="mr-1 size-3.5" /> {t("Compare with current")}
+                      <GitCompareIcon className="size-3" />
                     </Button>
                   )}
+                </li>
+              ))}
+              {versions.length === 0 && (
+                <li className="text-muted-foreground text-xs">
+                  {t("(no saved versions; using the built-in default)")}
+                </li>
+              )}
+            </ul>
+          </div>
+
+          {/* view-version dialog */}
+          <Dialog
+            open={!!viewVer}
+            onOpenChange={(o) => {
+              if (!o) dispatch({ type: "versionDialogsChanged", patch: { viewing: null } });
+            }}
+          >
+            <DialogContent className="sm:max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>
+                  v{viewVer?.version}
+                  {viewVer?.version === versions[0]?.version && (
+                    <Badge variant="secondary" className="ml-2 px-1.5 py-0 align-middle">
+                      {t("Current")}
+                    </Badge>
+                  )}
+                </DialogTitle>
+                <DialogDescription>
+                  {viewVer?.note || t("(no note)")}
+                  {viewVer?.ts && (
+                    <span className="ml-2 text-muted-foreground/60">
+                      {new Date(viewVer.ts).toLocaleString(intlLocale)}
+                    </span>
+                  )}
+                </DialogDescription>
+              </DialogHeader>
+              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+                {viewVer?.template_text || t("(empty)")}
+              </pre>
+              <div className="flex gap-2 justify-end">
+                {viewVer && viewVer.version !== versions[0]?.version && (
                   <Button
+                    variant="outline"
                     size="sm"
                     onClick={() => {
-                      if (viewVer) {
-                        dispatch({ type: "viewedVersionLoaded" });
-                        toast.success(
-                          t('Loaded v{version} into the editor; click "Save as new version" to confirm', {
-                            version: viewVer.version,
-                          }),
-                        );
-                      }
+                      if (viewVer) dispatch({ type: "viewedVersionCompared" });
                     }}
                   >
-                    {t("Load into editor")}
+                    <GitCompareIcon className="mr-1 size-3.5" /> {t("Compare with current")}
                   </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
+                )}
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (viewVer) {
+                      dispatch({ type: "viewedVersionLoaded" });
+                      toast.success(
+                        t('Loaded v{version} into the editor; click "Save as new version" to confirm', {
+                          version: viewVer.version,
+                        }),
+                      );
+                    }
+                  }}
+                >
+                  {t("Load into editor")}
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
 
-            {/* version-diff dialog */}
-            <Dialog
-              open={!!diffVer}
-              onOpenChange={(o) => {
-                if (!o) dispatch({ type: "versionDialogsChanged", patch: { diffing: null } });
-              }}
-            >
-              <DialogContent className="sm:max-w-3xl">
-                <DialogHeader>
-                  <DialogTitle>
-                    {t("Version diff: v{from} → v{to} (current)", {
-                      from: diffVer?.version ?? "",
-                      to: versions[0]?.version ?? "",
-                    })}
-                  </DialogTitle>
-                  <DialogDescription>
-                    <span className="inline-flex items-center gap-3 text-xs">
-                      <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-red-600 dark:text-red-400">
-                        {t("- removed")}
-                      </span>
-                      <span className="rounded bg-green-500/15 px-1.5 py-0.5 text-green-600 dark:text-green-400">
-                        {t("+ added")}
-                      </span>
+          {/* version-diff dialog */}
+          <Dialog
+            open={!!diffVer}
+            onOpenChange={(o) => {
+              if (!o) dispatch({ type: "versionDialogsChanged", patch: { diffing: null } });
+            }}
+          >
+            <DialogContent className="sm:max-w-3xl">
+              <DialogHeader>
+                <DialogTitle>
+                  {t("Version diff: v{from} → v{to} (current)", {
+                    from: diffVer?.version ?? "",
+                    to: versions[0]?.version ?? "",
+                  })}
+                </DialogTitle>
+                <DialogDescription>
+                  <span className="inline-flex items-center gap-3 text-xs">
+                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-red-600 dark:text-red-400">
+                      {t("- removed")}
                     </span>
-                  </DialogDescription>
-                </DialogHeader>
-                <DiffView oldText={diffVer?.template_text ?? ""} newText={versions[0]?.template_text ?? ""} />
-              </DialogContent>
-            </Dialog>
-          </div>
-        </TabsContent>
+                    <span className="rounded bg-green-500/15 px-1.5 py-0.5 text-green-600 dark:text-green-400">
+                      {t("+ added")}
+                    </span>
+                  </span>
+                </DialogDescription>
+              </DialogHeader>
+              <DiffView oldText={diffVer?.template_text ?? ""} newText={versions[0]?.template_text ?? ""} />
+            </DialogContent>
+          </Dialog>
+        </div>
+      </TabsContent>
 
+      <AdminFieldset>
         {/* wrap-up prompt */}
         <TabsContent value="wrapup" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
           <div className="grid gap-3">
