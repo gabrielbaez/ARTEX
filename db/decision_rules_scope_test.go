@@ -57,6 +57,28 @@ func TestRulesRecordTheirCreator(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantUser(t, "created_by_user_id of a rule given at task creation", author, &alice)
+
+	// The same rule copied into a task an agent or a trigger spawned (it keeps the calling
+	// task's creator as its own) was added by nobody.
+	for _, via := range []string{TaskCreatedViaAgent, TaskCreatedViaTrigger} {
+		spawned, err := d.CreateTaskWithOptions("rule copied by "+via, "goal", TaskCreateOptions{
+			CreatedByUserID: &alice, CreatedVia: via,
+			InterceptRules: []TaskInterceptRuleInput{{Enabled: true, Action: "block", Kind: "domain_suffix", Pattern: fmt.Sprintf("s%d.example", stamp)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(spawned.ID) })
+		var owner, copied *int64
+		if err := d.QueryRow(`SELECT created_by_user_id FROM tasks WHERE id=$1`, spawned.ID).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.QueryRow(`SELECT created_by_user_id FROM task_intercept_rules WHERE task_id=$1`, spawned.ID).Scan(&copied); err != nil {
+			t.Fatal(err)
+		}
+		wantUser(t, "created_by_user_id of the task spawned via "+via, owner, &alice)
+		wantUser(t, "created_by_user_id of a rule copied into a task spawned via "+via, copied, nil)
+	}
 }
 
 // Scope approved by an operator names the operator; coverage an agent adds names nobody, and

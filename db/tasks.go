@@ -321,13 +321,20 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID, opts.CreatedByUserID); err != nil {
+	// What was chosen at creation was decided by the person who created the task. A task an
+	// agent or a trigger spawns has its creator's name for ownership, but the rules and
+	// companies it starts with are copies made by the run: nobody added them.
+	var decidedBy *int64
+	if createdVia == TaskCreatedViaUser {
+		decidedBy = opts.CreatedByUserID
+	}
+	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID, decidedBy); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules, opts.CreatedByUserID); err != nil {
+	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules, decidedBy); err != nil {
 		return nil, err
 	}
 	for _, c := range opts.Credentials {

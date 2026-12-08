@@ -304,6 +304,10 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 }
 
 func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	var req struct {
 		TaskIDs []string `json:"task_ids"`
@@ -322,7 +326,6 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("task_ids count must be 1-%d", maxBatchControlIDs))
 		return
 	}
-	by := s.humanActor(r)
 	items := make([]batchControlItem, 0, len(taskIDs))
 	for _, parsed := range taskIDs {
 		item := batchControlItem{ID: parsed.id}
