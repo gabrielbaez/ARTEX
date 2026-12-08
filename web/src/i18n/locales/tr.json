@@ -2871,5 +2871,6 @@
   "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
   "You don't have permission": "Bu işlem için yetkiniz yok",
   "Only approvers can decide": "Yalnızca onaylayıcılar karar verebilir",
-  "Only admins can add rules": "Yalnızca yöneticiler kural ekleyebilir"
+  "Only admins can add rules": "Yalnızca yöneticiler kural ekleyebilir",
+  "Only admins can change this": "Bunu yalnızca yöneticiler değiştirebilir"
 }

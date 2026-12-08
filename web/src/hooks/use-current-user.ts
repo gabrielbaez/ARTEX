@@ -56,6 +56,13 @@ export function useHasRole(role: Role): boolean {
   return hasRole(useCurrentUser(), role);
 }
 
+// useAdminGate is the same for what only an admin may change: global
+// configuration and shared secrets (agents, skills, interception rules).
+export function useAdminGate(): { isAdmin: boolean; title: string | undefined } {
+  const isAdmin = useHasRole("admin");
+  return { isAdmin, title: isAdmin ? undefined : t("Only admins can change this") };
+}
+
 // useDecideGate is the gate on every control that grants a worker egress: the
 // approve and deny buttons, and the edits that approve scope or switch the
 // target gate off. canDecide is whether the user is an approver; title is what

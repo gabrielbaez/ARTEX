@@ -2871,5 +2871,6 @@
   "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
   "You don't have permission": "Você não tem permissão",
   "Only approvers can decide": "Somente aprovadores podem decidir",
-  "Only admins can add rules": "Somente administradores podem adicionar regras"
+  "Only admins can add rules": "Somente administradores podem adicionar regras",
+  "Only admins can change this": "Somente administradores podem alterar isto"
 }

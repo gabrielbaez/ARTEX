@@ -2871,5 +2871,6 @@
   "Older entries are not shown.": "更早的条目未显示。",
   "You don't have permission": "你没有权限",
   "Only approvers can decide": "只有审批人可以做出决定",
-  "Only admins can add rules": "只有管理员可以添加规则"
+  "Only admins can add rules": "只有管理员可以添加规则",
+  "Only admins can change this": "只有管理员可以更改此项"
 }

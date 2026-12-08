@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { useAdminGate } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Agent } from "@/lib/types";
@@ -42,6 +43,7 @@ import { createAgentDialogReducer, initialCreateAgentDialogState } from "./_stat
 // AgentGridCard is one clickable tile opening the agent's editor drawer. Custom
 // (non-builtin) agents get a delete button.
 function AgentGridCard({ agent, onOpen, onDeleted }: { agent: Agent; onOpen: () => void; onDeleted: () => void }) {
+  const { isAdmin, title: adminTitle } = useAdminGate();
   async function del() {
     try {
       await api.deleteAgent(agent.key);
@@ -90,6 +92,8 @@ function AgentGridCard({ agent, onOpen, onDeleted }: { agent: Agent; onOpen: () 
               size="icon-sm"
               className="text-muted-foreground hover:text-destructive absolute top-2 right-2 opacity-0 transition-opacity group-hover:opacity-100"
               aria-label={t("Delete agent")}
+              disabled={!isAdmin}
+              title={adminTitle}
             >
               <Trash2Icon className="size-3.5" />
             </Button>
@@ -115,6 +119,7 @@ function AgentGridCard({ agent, onOpen, onDeleted }: { agent: Agent; onOpen: () 
 }
 
 function CreateAgentDialog({ onCreated }: { onCreated: (key: string) => void }) {
+  const { isAdmin, title: adminTitle } = useAdminGate();
   const [state, dispatch] = React.useReducer(createAgentDialogReducer, initialCreateAgentDialogState);
   const { open, form } = state;
   const { key, name, description } = form;
@@ -140,7 +145,7 @@ function CreateAgentDialog({ onCreated }: { onCreated: (key: string) => void }) 
   return (
     <Dialog open={open} onOpenChange={(o) => dispatch({ type: "openChanged", open: o })}>
       <DialogTrigger asChild>
-        <Button size="sm">
+        <Button size="sm" disabled={!isAdmin} title={adminTitle}>
           <PlusIcon /> {t("Create agent")}
         </Button>
       </DialogTrigger>

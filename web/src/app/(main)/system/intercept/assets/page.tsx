@@ -16,6 +16,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { useAdminGate } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
@@ -87,6 +88,7 @@ function frontValidate(form: RuleForm): string | null {
 // ---- page ----
 
 export default function AssetInterceptPage() {
+  const { isAdmin, title: adminTitle } = useAdminGate();
   const [state, dispatch] = React.useReducer(assetInterceptPageReducer, initialAssetInterceptPageState);
   const { items: rules } = state.list;
   const loading = !state.list.loaded;
@@ -180,7 +182,13 @@ export default function AssetInterceptPage() {
             "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites",
           )}
         </p>
-        <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
+        <Button
+          onClick={() => dispatch({ type: "newRuleOpened" })}
+          size="sm"
+          className="shrink-0"
+          disabled={!isAdmin}
+          title={adminTitle}
+        >
           <PlusIcon className="h-4 w-4" />
           {t("Create rule")}
         </Button>
@@ -194,7 +202,13 @@ export default function AssetInterceptPage() {
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
               <BanIcon className="h-8 w-8 text-muted-foreground/40" />
               <p className="text-sm text-muted-foreground">{t("No asset interception rules yet")}</p>
-              <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!isAdmin}
+                title={adminTitle}
+                onClick={() => dispatch({ type: "newRuleOpened" })}
+              >
                 <PlusIcon className="h-4 w-4" />
                 {t("Create the first rule")}
               </Button>
@@ -232,7 +246,12 @@ export default function AssetInterceptPage() {
                       </div>
                     </TableCell>
                     <TableCell className="text-center">
-                      <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+                      <Switch
+                        checked={rule.enabled}
+                        disabled={!isAdmin}
+                        title={adminTitle}
+                        onCheckedChange={() => handleToggle(rule)}
+                      />
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-0.5">
@@ -240,6 +259,8 @@ export default function AssetInterceptPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7"
+                          disabled={!isAdmin}
+                          title={adminTitle}
                           onClick={() => dispatch({ type: "editRuleOpened", rule })}
                         >
                           <PencilIcon className="h-3.5 w-3.5" />
@@ -248,6 +269,8 @@ export default function AssetInterceptPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7 text-destructive hover:text-destructive"
+                          disabled={!isAdmin}
+                          title={adminTitle}
                           onClick={() => handleDelete(rule)}
                         >
                           <Trash2Icon className="h-3.5 w-3.5" />

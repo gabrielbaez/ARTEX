@@ -15,6 +15,7 @@ import {
   createAgentTriggersTabState,
   type TriggerForm,
 } from "@/components/_state/agent-triggers-tab.reducer";
+import { AdminFieldset } from "@/components/admin-fieldset";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -291,558 +292,562 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         {isCustom && <TabsTrigger value="triggers">{t("Triggers")}</TabsTrigger>}
       </TabsList>
 
-      {/* config + prompt */}
-      <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <div className="grid gap-4">
-          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
-            <div className="grid gap-3 rounded-md border p-3">
-              {showLLM && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="llm-profile" className="text-xs">
-                    {t("Default model (LLM profile)")}
-                  </Label>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Select
-                      value={llmProfileId || "__follow__"}
-                      onValueChange={(v) => setForm({ llmProfileId: v === "__follow__" ? "" : v })}
-                    >
-                      <SelectTrigger id="llm-profile" className="h-8 w-72">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
-                        {llmProfiles.map((p) => (
-                          <SelectItem key={p.id} value={String(p.id)}>
-                            {p.is_default
-                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
-                              : `${p.name} (${p.model})`}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <span className="text-muted-foreground max-w-md text-xs">
-                      {t(
-                        'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
-                      )}
-                    </span>
+      <AdminFieldset>
+        {/* config + prompt */}
+        <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          <div className="grid gap-4">
+            {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
+              <div className="grid gap-3 rounded-md border p-3">
+                {showLLM && (
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="llm-profile" className="text-xs">
+                      {t("Default model (LLM profile)")}
+                    </Label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Select
+                        value={llmProfileId || "__follow__"}
+                        onValueChange={(v) => setForm({ llmProfileId: v === "__follow__" ? "" : v })}
+                      >
+                        <SelectTrigger id="llm-profile" className="h-8 w-72">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
+                          {llmProfiles.map((p) => (
+                            <SelectItem key={p.id} value={String(p.id)}>
+                              {p.is_default
+                                ? t("{name} ({model}) · default", { name: p.name, model: p.model })
+                                : `${p.name} (${p.model})`}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <span className="text-muted-foreground max-w-md text-xs">
+                        {t(
+                          'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
+                        )}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              )}
-              <div className="flex flex-wrap items-end gap-3">
-                {showConfig && (
-                  <>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="max-turns" className="text-xs">
-                        {t("Max loop turns (0 = unlimited)")}
-                      </Label>
-                      <Input
-                        id="max-turns"
-                        type="number"
-                        min={0}
-                        className="h-8 w-32"
-                        value={maxTurns}
-                        onChange={(e) => setForm({ maxTurns: e.target.value })}
-                      />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="run-seconds" className="text-xs">
-                        {t("Run duration (seconds, 0 = unlimited)")}
-                      </Label>
-                      <Input
-                        id="run-seconds"
-                        type="number"
-                        min={0}
-                        className="h-8 w-32"
-                        value={runSecs}
-                        onChange={(e) => setForm({ runSecs: e.target.value })}
-                      />
-                    </div>
-                  </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig}>
-                  <SaveIcon /> {t("Save config")}
-                </Button>
-              </div>
-              {showWebSearch && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="web-search"
-                    checked={webSearch}
-                    disabled={!webSearchGlobalOn}
-                    onCheckedChange={(v) => setForm({ webSearch: v })}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="web-search" className="text-sm">
-                      {t("Web search")}
-                    </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {webSearchGlobalOn
-                        ? t(
-                            "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
-                          )
-                        : t("Enable web search in System settings and configure a backend before enabling it here")}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {showInteractiveShell && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="interactive-shell"
-                    checked={interactiveShell}
-                    onCheckedChange={(v) => setForm({ interactiveShell: v })}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="interactive-shell" className="text-sm">
-                      {t("Interactive shell")}
-                    </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {t(
-                        "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="grid gap-2">
-            <Label className="text-muted-foreground text-xs">
-              {t("Variables (click to insert a placeholder; replaced with runtime data when rendered)")}
-            </Label>
-            <div className="flex flex-wrap gap-2">
-              {variables.map((v) => (
-                <Tooltip key={v.name}>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => dispatch({ type: "variableInserted", name: v.name })}
-                      className="hover:bg-muted inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs"
-                    >
-                      {`{{.${v.name}}}`}
-                      <Badge variant="secondary" className="px-1 py-0 text-[10px]">
-                        {t(v.source)}
-                      </Badge>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-xs">
-                    <p className="font-medium">{v.description}</p>
-                    <p className="text-muted-foreground mt-1">{t("Example: {example}", { example: v.example })}</p>
-                  </TooltipContent>
-                </Tooltip>
-              ))}
-              {variables.length === 0 && <span className="text-muted-foreground text-xs">{t("(no variables)")}</span>}
-            </div>
-          </div>
-
-          <Textarea
-            className="font-mono text-xs"
-            rows={16}
-            value={prompt}
-            placeholder={t("Leave empty to use the built-in default prompt")}
-            onChange={(e) => setForm({ prompt: e.target.value })}
-          />
-
-          <div className="flex flex-wrap gap-2">
-            <Dialog>
-              <DialogTrigger asChild>
-                <Button variant="outline" size="sm" onClick={doPreview}>
-                  <EyeIcon /> {t("Render preview")}
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-2xl">
-                <DialogHeader>
-                  <DialogTitle>{t("Render preview")}</DialogTitle>
-                  <DialogDescription>
-                    {t("All {var} have been replaced by the backend with sample values.", { var: "{{.Var}}" })}
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-3">
-                  <Markdown text={preview} />
-                </div>
-              </DialogContent>
-            </Dialog>
-            <Button size="sm" onClick={savePrompt}>
-              <SaveIcon /> {t("Save as new version")}
-            </Button>
-            <Button variant="outline" size="sm" onClick={resetPrompt}>
-              <RotateCcwIcon /> {t("Restore default")}
-            </Button>
-          </div>
-
-          <Separator />
-          <div className="grid gap-2">
-            <Label className="text-muted-foreground text-xs">{t("Version history")}</Label>
-            <ul className="grid gap-1">
-              {versions.map((ver, i) => (
-                <li
-                  key={ver.version}
-                  className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
-                >
-                  <span className="font-mono shrink-0">v{ver.version}</span>
-                  {i === 0 && (
-                    <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
-                      {t("Current")}
-                    </Badge>
+                <div className="flex flex-wrap items-end gap-3">
+                  {showConfig && (
+                    <>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="max-turns" className="text-xs">
+                          {t("Max loop turns (0 = unlimited)")}
+                        </Label>
+                        <Input
+                          id="max-turns"
+                          type="number"
+                          min={0}
+                          className="h-8 w-32"
+                          value={maxTurns}
+                          onChange={(e) => setForm({ maxTurns: e.target.value })}
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="run-seconds" className="text-xs">
+                          {t("Run duration (seconds, 0 = unlimited)")}
+                        </Label>
+                        <Input
+                          id="run-seconds"
+                          type="number"
+                          min={0}
+                          className="h-8 w-32"
+                          value={runSecs}
+                          onChange={(e) => setForm({ runSecs: e.target.value })}
+                        />
+                      </div>
+                    </>
                   )}
-                  <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
-                  {ver.ts && (
-                    <span className="text-muted-foreground/60 shrink-0 tabular-nums">
-                      {new Date(ver.ts).toLocaleDateString(intlLocale, {
-                        month: "2-digit",
-                        day: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-6 shrink-0"
-                    onClick={() => dispatch({ type: "versionDialogsChanged", patch: { viewing: ver } })}
-                    aria-label={t("View version")}
-                    title={t("View version")}
-                  >
-                    <EyeIcon className="size-3" />
+                  <Button size="sm" variant="outline" onClick={saveConfig}>
+                    <SaveIcon /> {t("Save config")}
                   </Button>
-                  {i > 0 && versions[0] && (
+                </div>
+                {showWebSearch && (
+                  <div className="flex items-center gap-3 border-t pt-3">
+                    <Switch
+                      id="web-search"
+                      checked={webSearch}
+                      disabled={!webSearchGlobalOn}
+                      onCheckedChange={(v) => setForm({ webSearch: v })}
+                    />
+                    <div className="grid gap-0.5">
+                      <Label htmlFor="web-search" className="text-sm">
+                        {t("Web search")}
+                      </Label>
+                      <span className="text-muted-foreground text-xs">
+                        {webSearchGlobalOn
+                          ? t(
+                              "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
+                            )
+                          : t("Enable web search in System settings and configure a backend before enabling it here")}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {showInteractiveShell && (
+                  <div className="flex items-center gap-3 border-t pt-3">
+                    <Switch
+                      id="interactive-shell"
+                      checked={interactiveShell}
+                      onCheckedChange={(v) => setForm({ interactiveShell: v })}
+                    />
+                    <div className="grid gap-0.5">
+                      <Label htmlFor="interactive-shell" className="text-sm">
+                        {t("Interactive shell")}
+                      </Label>
+                      <span className="text-muted-foreground text-xs">
+                        {t(
+                          "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid gap-2">
+              <Label className="text-muted-foreground text-xs">
+                {t("Variables (click to insert a placeholder; replaced with runtime data when rendered)")}
+              </Label>
+              <div className="flex flex-wrap gap-2">
+                {variables.map((v) => (
+                  <Tooltip key={v.name}>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => dispatch({ type: "variableInserted", name: v.name })}
+                        className="hover:bg-muted inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs"
+                      >
+                        {`{{.${v.name}}}`}
+                        <Badge variant="secondary" className="px-1 py-0 text-[10px]">
+                          {t(v.source)}
+                        </Badge>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent className="max-w-xs">
+                      <p className="font-medium">{v.description}</p>
+                      <p className="text-muted-foreground mt-1">{t("Example: {example}", { example: v.example })}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                ))}
+                {variables.length === 0 && <span className="text-muted-foreground text-xs">{t("(no variables)")}</span>}
+              </div>
+            </div>
+
+            <Textarea
+              className="font-mono text-xs"
+              rows={16}
+              value={prompt}
+              placeholder={t("Leave empty to use the built-in default prompt")}
+              onChange={(e) => setForm({ prompt: e.target.value })}
+            />
+
+            <div className="flex flex-wrap gap-2">
+              <Dialog>
+                <DialogTrigger asChild>
+                  <Button variant="outline" size="sm" onClick={doPreview}>
+                    <EyeIcon /> {t("Render preview")}
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="sm:max-w-2xl">
+                  <DialogHeader>
+                    <DialogTitle>{t("Render preview")}</DialogTitle>
+                    <DialogDescription>
+                      {t("All {var} have been replaced by the backend with sample values.", { var: "{{.Var}}" })}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-3">
+                    <Markdown text={preview} />
+                  </div>
+                </DialogContent>
+              </Dialog>
+              <Button size="sm" onClick={savePrompt}>
+                <SaveIcon /> {t("Save as new version")}
+              </Button>
+              <Button variant="outline" size="sm" onClick={resetPrompt}>
+                <RotateCcwIcon /> {t("Restore default")}
+              </Button>
+            </div>
+
+            <Separator />
+            <div className="grid gap-2">
+              <Label className="text-muted-foreground text-xs">{t("Version history")}</Label>
+              <ul className="grid gap-1">
+                {versions.map((ver, i) => (
+                  <li
+                    key={ver.version}
+                    className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
+                  >
+                    <span className="font-mono shrink-0">v{ver.version}</span>
+                    {i === 0 && (
+                      <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
+                        {t("Current")}
+                      </Badge>
+                    )}
+                    <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
+                    {ver.ts && (
+                      <span className="text-muted-foreground/60 shrink-0 tabular-nums">
+                        {new Date(ver.ts).toLocaleDateString(intlLocale, {
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       className="size-6 shrink-0"
-                      onClick={() => dispatch({ type: "versionDialogsChanged", patch: { diffing: ver } })}
-                      aria-label={t("Compare with current")}
-                      title={t("Compare with current")}
+                      onClick={() => dispatch({ type: "versionDialogsChanged", patch: { viewing: ver } })}
+                      aria-label={t("View version")}
+                      title={t("View version")}
                     >
-                      <GitCompareIcon className="size-3" />
+                      <EyeIcon className="size-3" />
+                    </Button>
+                    {i > 0 && versions[0] && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-6 shrink-0"
+                        onClick={() => dispatch({ type: "versionDialogsChanged", patch: { diffing: ver } })}
+                        aria-label={t("Compare with current")}
+                        title={t("Compare with current")}
+                      >
+                        <GitCompareIcon className="size-3" />
+                      </Button>
+                    )}
+                  </li>
+                ))}
+                {versions.length === 0 && (
+                  <li className="text-muted-foreground text-xs">
+                    {t("(no saved versions; using the built-in default)")}
+                  </li>
+                )}
+              </ul>
+            </div>
+
+            {/* view-version dialog */}
+            <Dialog
+              open={!!viewVer}
+              onOpenChange={(o) => {
+                if (!o) dispatch({ type: "versionDialogsChanged", patch: { viewing: null } });
+              }}
+            >
+              <DialogContent className="sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>
+                    v{viewVer?.version}
+                    {viewVer?.version === versions[0]?.version && (
+                      <Badge variant="secondary" className="ml-2 px-1.5 py-0 align-middle">
+                        {t("Current")}
+                      </Badge>
+                    )}
+                  </DialogTitle>
+                  <DialogDescription>
+                    {viewVer?.note || t("(no note)")}
+                    {viewVer?.ts && (
+                      <span className="ml-2 text-muted-foreground/60">
+                        {new Date(viewVer.ts).toLocaleString(intlLocale)}
+                      </span>
+                    )}
+                  </DialogDescription>
+                </DialogHeader>
+                <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+                  {viewVer?.template_text || t("(empty)")}
+                </pre>
+                <div className="flex gap-2 justify-end">
+                  {viewVer && viewVer.version !== versions[0]?.version && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        if (viewVer) dispatch({ type: "viewedVersionCompared" });
+                      }}
+                    >
+                      <GitCompareIcon className="mr-1 size-3.5" /> {t("Compare with current")}
                     </Button>
                   )}
-                </li>
-              ))}
-              {versions.length === 0 && (
-                <li className="text-muted-foreground text-xs">
-                  {t("(no saved versions; using the built-in default)")}
-                </li>
-              )}
-            </ul>
-          </div>
-
-          {/* view-version dialog */}
-          <Dialog
-            open={!!viewVer}
-            onOpenChange={(o) => {
-              if (!o) dispatch({ type: "versionDialogsChanged", patch: { viewing: null } });
-            }}
-          >
-            <DialogContent className="sm:max-w-2xl">
-              <DialogHeader>
-                <DialogTitle>
-                  v{viewVer?.version}
-                  {viewVer?.version === versions[0]?.version && (
-                    <Badge variant="secondary" className="ml-2 px-1.5 py-0 align-middle">
-                      {t("Current")}
-                    </Badge>
-                  )}
-                </DialogTitle>
-                <DialogDescription>
-                  {viewVer?.note || t("(no note)")}
-                  {viewVer?.ts && (
-                    <span className="ml-2 text-muted-foreground/60">
-                      {new Date(viewVer.ts).toLocaleString(intlLocale)}
-                    </span>
-                  )}
-                </DialogDescription>
-              </DialogHeader>
-              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
-                {viewVer?.template_text || t("(empty)")}
-              </pre>
-              <div className="flex gap-2 justify-end">
-                {viewVer && viewVer.version !== versions[0]?.version && (
                   <Button
-                    variant="outline"
                     size="sm"
                     onClick={() => {
-                      if (viewVer) dispatch({ type: "viewedVersionCompared" });
+                      if (viewVer) {
+                        dispatch({ type: "viewedVersionLoaded" });
+                        toast.success(
+                          t('Loaded v{version} into the editor; click "Save as new version" to confirm', {
+                            version: viewVer.version,
+                          }),
+                        );
+                      }
                     }}
                   >
-                    <GitCompareIcon className="mr-1 size-3.5" /> {t("Compare with current")}
+                    {t("Load into editor")}
                   </Button>
-                )}
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    if (viewVer) {
-                      dispatch({ type: "viewedVersionLoaded" });
-                      toast.success(
-                        t('Loaded v{version} into the editor; click "Save as new version" to confirm', {
-                          version: viewVer.version,
-                        }),
-                      );
-                    }
-                  }}
-                >
-                  {t("Load into editor")}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
+                </div>
+              </DialogContent>
+            </Dialog>
 
-          {/* version-diff dialog */}
-          <Dialog
-            open={!!diffVer}
-            onOpenChange={(o) => {
-              if (!o) dispatch({ type: "versionDialogsChanged", patch: { diffing: null } });
-            }}
-          >
-            <DialogContent className="sm:max-w-3xl">
-              <DialogHeader>
-                <DialogTitle>
-                  {t("Version diff: v{from} → v{to} (current)", {
-                    from: diffVer?.version ?? "",
-                    to: versions[0]?.version ?? "",
-                  })}
-                </DialogTitle>
-                <DialogDescription>
-                  <span className="inline-flex items-center gap-3 text-xs">
-                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-red-600 dark:text-red-400">
-                      {t("- removed")}
+            {/* version-diff dialog */}
+            <Dialog
+              open={!!diffVer}
+              onOpenChange={(o) => {
+                if (!o) dispatch({ type: "versionDialogsChanged", patch: { diffing: null } });
+              }}
+            >
+              <DialogContent className="sm:max-w-3xl">
+                <DialogHeader>
+                  <DialogTitle>
+                    {t("Version diff: v{from} → v{to} (current)", {
+                      from: diffVer?.version ?? "",
+                      to: versions[0]?.version ?? "",
+                    })}
+                  </DialogTitle>
+                  <DialogDescription>
+                    <span className="inline-flex items-center gap-3 text-xs">
+                      <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-red-600 dark:text-red-400">
+                        {t("- removed")}
+                      </span>
+                      <span className="rounded bg-green-500/15 px-1.5 py-0.5 text-green-600 dark:text-green-400">
+                        {t("+ added")}
+                      </span>
                     </span>
-                    <span className="rounded bg-green-500/15 px-1.5 py-0.5 text-green-600 dark:text-green-400">
-                      {t("+ added")}
-                    </span>
-                  </span>
-                </DialogDescription>
-              </DialogHeader>
-              <DiffView oldText={diffVer?.template_text ?? ""} newText={versions[0]?.template_text ?? ""} />
-            </DialogContent>
-          </Dialog>
-        </div>
-      </TabsContent>
-
-      {/* wrap-up prompt */}
-      <TabsContent value="wrapup" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <div className="grid gap-3">
-          <p className="text-muted-foreground text-xs leading-relaxed">
-            {rich(
-              t(
-                'When this Agent is terminated due to <b>timeout</b> or <b>exhausted turns</b>, the system injects this "wrap-up prompt" for one wrap-up round: It first writes back anything identified but not yet stored, then outputs a one-line summary (to avoid an abrupt ending). Leave empty to use the built-in default.',
-              ),
-            )}
-          </p>
-          <div className="flex items-center gap-2">
-            <Label className="text-xs">{t("Wrap-up prompt body")}</Label>
-            {wrapup.trim() ? (
-              <Badge variant="secondary" className="px-1.5 py-0">
-                {t("Custom")}
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="px-1.5 py-0">
-                {t("Using built-in default")}
-              </Badge>
-            )}
+                  </DialogDescription>
+                </DialogHeader>
+                <DiffView oldText={diffVer?.template_text ?? ""} newText={versions[0]?.template_text ?? ""} />
+              </DialogContent>
+            </Dialog>
           </div>
-          <Textarea
-            className="font-mono text-xs"
-            rows={10}
-            value={wrapup}
-            placeholder={wrapupDefault || t("Leave empty to use the built-in default wrap-up prompt")}
-            onChange={(e) => setForm({ wrapup: e.target.value })}
-          />
-          <div className="grid gap-1.5">
-            <Label htmlFor="wrapup-turns" className="text-xs">
-              {t("Wrap-up turns (max turns for the wrap-up phase itself; 0 = built-in default of {count} turns)", {
-                count: wrapupTurnsDefault,
-              })}
-            </Label>
-            <Input
-              id="wrapup-turns"
-              type="number"
-              min={0}
-              className="h-8 w-32"
-              value={wrapupTurns}
-              onChange={(e) => setForm({ wrapupTurns: e.target.value })}
+        </TabsContent>
+
+        {/* wrap-up prompt */}
+        <TabsContent value="wrapup" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          <div className="grid gap-3">
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              {rich(
+                t(
+                  'When this Agent is terminated due to <b>timeout</b> or <b>exhausted turns</b>, the system injects this "wrap-up prompt" for one wrap-up round: It first writes back anything identified but not yet stored, then outputs a one-line summary (to avoid an abrupt ending). Leave empty to use the built-in default.',
+                ),
+              )}
+            </p>
+            <div className="flex items-center gap-2">
+              <Label className="text-xs">{t("Wrap-up prompt body")}</Label>
+              {wrapup.trim() ? (
+                <Badge variant="secondary" className="px-1.5 py-0">
+                  {t("Custom")}
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="px-1.5 py-0">
+                  {t("Using built-in default")}
+                </Badge>
+              )}
+            </div>
+            <Textarea
+              className="font-mono text-xs"
+              rows={10}
+              value={wrapup}
+              placeholder={wrapupDefault || t("Leave empty to use the built-in default wrap-up prompt")}
+              onChange={(e) => setForm({ wrapup: e.target.value })}
             />
-          </div>
-          <div className="flex gap-2">
-            <Button size="sm" onClick={saveWrapup}>
-              {t("Save")}
-            </Button>
-            <Button size="sm" variant="outline" onClick={resetWrapup}>
-              {t("Restore default")}
-            </Button>
-          </div>
-          {wrapupDefault && (
-            <>
-              <Separator />
-              <div className="grid gap-1.5">
-                <Label className="text-muted-foreground text-xs">
-                  {t("Built-in default (read-only, for reference)")}
-                </Label>
-                <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
-                  {wrapupDefault}
-                </pre>
-              </div>
-            </>
-          )}
-
-          {ttSupported && (
-            <>
-              <Separator className="my-2" />
-              <p className="text-muted-foreground text-xs leading-relaxed">
-                {rich(
-                  t(
-                    '<b>Task timeout wrap-up</b> (<b>separate</b> from the per-run wrap-up above): injected when the <b>entire task</b> hits its timeout cap and is about to end. Its semantics are often the opposite of per-run (e.g. planner: per-run says "don\'t stop, keep planning", task timeout says "time\'s up, stop and make the final call"). Leave empty to use the built-in default.',
-                  ),
-                )}
-              </p>
-              <div className="flex items-center gap-2">
-                <Label className="text-xs">{t("Task timeout wrap-up prompt body")}</Label>
-                {ttWrapup.trim() ? (
-                  <Badge variant="secondary" className="px-1.5 py-0">
-                    {t("Custom")}
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="px-1.5 py-0">
-                    {t("Using built-in default")}
-                  </Badge>
-                )}
-              </div>
-              <Textarea
-                className="font-mono text-xs"
-                rows={10}
-                value={ttWrapup}
-                placeholder={
-                  ttWrapupDefault || t("Leave empty to use the built-in default task timeout wrap-up prompt")
-                }
-                onChange={(e) => setForm({ ttWrapup: e.target.value })}
+            <div className="grid gap-1.5">
+              <Label htmlFor="wrapup-turns" className="text-xs">
+                {t("Wrap-up turns (max turns for the wrap-up phase itself; 0 = built-in default of {count} turns)", {
+                  count: wrapupTurnsDefault,
+                })}
+              </Label>
+              <Input
+                id="wrapup-turns"
+                type="number"
+                min={0}
+                className="h-8 w-32"
+                value={wrapupTurns}
+                onChange={(e) => setForm({ wrapupTurns: e.target.value })}
               />
-              <div className="grid gap-1.5">
-                <Label htmlFor="tt-turns" className="text-xs">
-                  {t("Wrap-up turns (0 = built-in default of {count} turns)", { count: ttTurnsDefault })}
-                </Label>
-                <Input
-                  id="tt-turns"
-                  type="number"
-                  min={0}
-                  className="h-8 w-32"
-                  value={ttTurns}
-                  onChange={(e) => setForm({ ttTurns: e.target.value })}
-                />
-              </div>
-              <div className="flex gap-2">
-                <Button size="sm" onClick={saveTaskTimeoutWrapup}>
-                  {t("Save")}
-                </Button>
-                <Button size="sm" variant="outline" onClick={resetTaskTimeoutWrapup}>
-                  {t("Restore default")}
-                </Button>
-              </div>
-              {ttWrapupDefault && (
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={saveWrapup}>
+                {t("Save")}
+              </Button>
+              <Button size="sm" variant="outline" onClick={resetWrapup}>
+                {t("Restore default")}
+              </Button>
+            </div>
+            {wrapupDefault && (
+              <>
+                <Separator />
                 <div className="grid gap-1.5">
                   <Label className="text-muted-foreground text-xs">
                     {t("Built-in default (read-only, for reference)")}
                   </Label>
                   <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
-                    {ttWrapupDefault}
+                    {wrapupDefault}
                   </pre>
                 </div>
-              )}
-            </>
-          )}
-        </div>
-      </TabsContent>
+              </>
+            )}
 
-      {/* MCP visibility */}
-      <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
-        <div className="grid gap-2">
-          {mcp.map((m) => (
-            <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-              <Checkbox
-                aria-label={m.name}
-                checked={mcpVisible.includes(m.id)}
-                onCheckedChange={() => toggleMcp(m.id)}
-              />
-              {m.name}
-              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
-            </div>
-          ))}
-          {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
-        </div>
-      </TabsContent>
-
-      {/* Skill visibility */}
-      <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the Skills visible to this Agent.")}</p>
-        <div className="grid gap-2">
-          {skills.map((s) => (
-            <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-              <Checkbox
-                aria-label={s.name}
-                checked={skillVisible.includes(s.name)}
-                onCheckedChange={() => toggleSkill(s.name)}
-              />
-              <span className="font-mono text-xs">{s.name}</span>
-              {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
-            </div>
-          ))}
-          {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
-        </div>
-      </TabsContent>
-
-      {/* Tools bindings */}
-      <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
-        <div className="grid gap-2">
-          {tools.map((tool) => {
-            const isTraffic = TRAFFIC_TOOL_KEYS.has(tool.key);
-            const gated = isTraffic && !captureOn; // traffic tools need traffic capture on
-            return (
-              <div
-                key={tool.key}
-                className={cn("flex items-center gap-2 rounded-md border p-2 text-sm", gated && "opacity-60")}
-              >
-                <Checkbox
-                  aria-label={tool.key}
-                  checked={tool.agents.includes(agentKey)}
-                  disabled={gated}
-                  onCheckedChange={() => toggleTool(tool)}
+            {ttSupported && (
+              <>
+                <Separator className="my-2" />
+                <p className="text-muted-foreground text-xs leading-relaxed">
+                  {rich(
+                    t(
+                      '<b>Task timeout wrap-up</b> (<b>separate</b> from the per-run wrap-up above): injected when the <b>entire task</b> hits its timeout cap and is about to end. Its semantics are often the opposite of per-run (e.g. planner: per-run says "don\'t stop, keep planning", task timeout says "time\'s up, stop and make the final call"). Leave empty to use the built-in default.',
+                    ),
+                  )}
+                </p>
+                <div className="flex items-center gap-2">
+                  <Label className="text-xs">{t("Task timeout wrap-up prompt body")}</Label>
+                  {ttWrapup.trim() ? (
+                    <Badge variant="secondary" className="px-1.5 py-0">
+                      {t("Custom")}
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="px-1.5 py-0">
+                      {t("Using built-in default")}
+                    </Badge>
+                  )}
+                </div>
+                <Textarea
+                  className="font-mono text-xs"
+                  rows={10}
+                  value={ttWrapup}
+                  placeholder={
+                    ttWrapupDefault || t("Leave empty to use the built-in default task timeout wrap-up prompt")
+                  }
+                  onChange={(e) => setForm({ ttWrapup: e.target.value })}
                 />
-                <span className="font-mono text-xs">{tool.key}</span>
-                {isTraffic && (
-                  <Badge variant="secondary" className="px-1 py-0 text-[9px]">
-                    {t("Traffic")}
-                  </Badge>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="tt-turns" className="text-xs">
+                    {t("Wrap-up turns (0 = built-in default of {count} turns)", { count: ttTurnsDefault })}
+                  </Label>
+                  <Input
+                    id="tt-turns"
+                    type="number"
+                    min={0}
+                    className="h-8 w-32"
+                    value={ttTurns}
+                    onChange={(e) => setForm({ ttTurns: e.target.value })}
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={saveTaskTimeoutWrapup}>
+                    {t("Save")}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={resetTaskTimeoutWrapup}>
+                    {t("Restore default")}
+                  </Button>
+                </div>
+                {ttWrapupDefault && (
+                  <div className="grid gap-1.5">
+                    <Label className="text-muted-foreground text-xs">
+                      {t("Built-in default (read-only, for reference)")}
+                    </Label>
+                    <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
+                      {ttWrapupDefault}
+                    </pre>
+                  </div>
                 )}
-                {!tool.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
-                    {t("Disabled")}
-                  </Badge>
-                )}
-                {gated ? (
-                  <span className="text-muted-foreground ml-auto text-xs">{t("Requires traffic capture")}</span>
-                ) : (
-                  tool.description && (
-                    <span className="text-muted-foreground ml-auto line-clamp-1 max-w-[55%] text-xs">
-                      {tool.description}
-                    </span>
-                  )
+              </>
+            )}
+          </div>
+        </TabsContent>
+
+        {/* MCP visibility */}
+        <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          <p className="text-muted-foreground mb-3 text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
+          <div className="grid gap-2">
+            {mcp.map((m) => (
+              <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
+                <Checkbox
+                  aria-label={m.name}
+                  checked={mcpVisible.includes(m.id)}
+                  onCheckedChange={() => toggleMcp(m.id)}
+                />
+                {m.name}
+                <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
+              </div>
+            ))}
+            {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
+          </div>
+        </TabsContent>
+
+        {/* Skill visibility */}
+        <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          <p className="text-muted-foreground mb-3 text-xs">{t("Check the Skills visible to this Agent.")}</p>
+          <div className="grid gap-2">
+            {skills.map((s) => (
+              <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
+                <Checkbox
+                  aria-label={s.name}
+                  checked={skillVisible.includes(s.name)}
+                  onCheckedChange={() => toggleSkill(s.name)}
+                />
+                <span className="font-mono text-xs">{s.name}</span>
+                {s.description && (
+                  <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>
                 )}
               </div>
-            );
-          })}
-          {tools.length === 0 && <span className="text-muted-foreground text-xs">{t("(no tools)")}</span>}
-        </div>
-      </TabsContent>
-
-      {/* Triggers (P3, custom agents only) */}
-      {isCustom && (
-        <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
+            ))}
+            {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
+          </div>
         </TabsContent>
-      )}
+
+        {/* Tools bindings */}
+        <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          <p className="text-muted-foreground mb-3 text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
+          <div className="grid gap-2">
+            {tools.map((tool) => {
+              const isTraffic = TRAFFIC_TOOL_KEYS.has(tool.key);
+              const gated = isTraffic && !captureOn; // traffic tools need traffic capture on
+              return (
+                <div
+                  key={tool.key}
+                  className={cn("flex items-center gap-2 rounded-md border p-2 text-sm", gated && "opacity-60")}
+                >
+                  <Checkbox
+                    aria-label={tool.key}
+                    checked={tool.agents.includes(agentKey)}
+                    disabled={gated}
+                    onCheckedChange={() => toggleTool(tool)}
+                  />
+                  <span className="font-mono text-xs">{tool.key}</span>
+                  {isTraffic && (
+                    <Badge variant="secondary" className="px-1 py-0 text-[9px]">
+                      {t("Traffic")}
+                    </Badge>
+                  )}
+                  {!tool.enabled && (
+                    <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                      {t("Disabled")}
+                    </Badge>
+                  )}
+                  {gated ? (
+                    <span className="text-muted-foreground ml-auto text-xs">{t("Requires traffic capture")}</span>
+                  ) : (
+                    tool.description && (
+                      <span className="text-muted-foreground ml-auto line-clamp-1 max-w-[55%] text-xs">
+                        {tool.description}
+                      </span>
+                    )
+                  )}
+                </div>
+              );
+            })}
+            {tools.length === 0 && <span className="text-muted-foreground text-xs">{t("(no tools)")}</span>}
+          </div>
+        </TabsContent>
+
+        {/* Triggers (P3, custom agents only) */}
+        {isCustom && (
+          <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+            <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
+          </TabsContent>
+        )}
+      </AdminFieldset>
     </Tabs>
   );
 }

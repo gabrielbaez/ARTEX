@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useAdminGate } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -155,6 +156,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 const FOLLOW_ACTIVE = "0"; // profile_id 0 = follow the active/default profile
 
 function JudgeCard() {
+  const { isAdmin, title: adminTitle } = useAdminGate();
   const [state, dispatch] = React.useReducer(judgeCardReducer, initialJudgeCardState);
   const { cfg, profiles, loading, usage } = state;
   const saving = state.requests.save.pending;
@@ -246,7 +248,12 @@ function JudgeCard() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-muted-foreground">{cfg.enabled ? t("Enabled") : t("Disabled")}</span>
-          <Switch checked={cfg.enabled} disabled={loading} onCheckedChange={(v) => patch({ enabled: v })} />
+          <Switch
+            checked={cfg.enabled}
+            disabled={loading || !isAdmin}
+            title={adminTitle}
+            onCheckedChange={(v) => patch({ enabled: v })}
+          />
         </div>
       </div>
 
@@ -298,7 +305,14 @@ function JudgeCard() {
                     {t("The model decides ALLOW / ASK / DENY based on this; directly editable")}
                   </p>
                 </div>
-                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={restorePrompt} disabled={saving}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={restorePrompt}
+                  disabled={saving || !isAdmin}
+                  title={adminTitle}
+                >
                   {t("Restore default template")}
                 </Button>
               </div>
@@ -416,7 +430,7 @@ function JudgeCard() {
       )}
 
       <div className="flex justify-end">
-        <Button size="sm" onClick={save} disabled={saving || loading}>
+        <Button size="sm" onClick={save} disabled={saving || loading || !isAdmin} title={adminTitle}>
           {saving ? t("Saving…") : t("Save config")}
         </Button>
       </div>
@@ -427,6 +441,7 @@ function JudgeCard() {
 // ---- page ----
 
 export default function InterceptPage() {
+  const { isAdmin, title: adminTitle } = useAdminGate();
   const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
   const [state, dispatch] = React.useReducer(interceptPageReducer, initialInterceptPageState);
   const { items: rules } = state.list;
@@ -609,6 +624,8 @@ export default function InterceptPage() {
           variant={scopeTools.length === 0 ? "default" : "outline"}
           size="sm"
           className="shrink-0"
+          disabled={!isAdmin}
+          title={adminTitle}
           onClick={openScope}
         >
           <ListFilterIcon className="h-4 w-4" />
@@ -628,7 +645,13 @@ export default function InterceptPage() {
             <p className="text-xs text-muted-foreground">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
-            <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
+            <Button
+              onClick={() => dispatch({ type: "newRuleOpened" })}
+              size="sm"
+              className="shrink-0"
+              disabled={!isAdmin}
+              title={adminTitle}
+            >
               <PlusIcon className="h-4 w-4" />
               {t("Create rule")}
             </Button>
@@ -642,7 +665,13 @@ export default function InterceptPage() {
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
                   <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
-                  <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!isAdmin}
+                    title={adminTitle}
+                    onClick={() => dispatch({ type: "newRuleOpened" })}
+                  >
                     <PlusIcon className="h-4 w-4" />
                     {t("Create the first rule")}
                   </Button>
@@ -691,7 +720,12 @@ export default function InterceptPage() {
                           <ActionBadge action={rule.action} />
                         </TableCell>
                         <TableCell className="text-center">
-                          <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+                          <Switch
+                            checked={rule.enabled}
+                            disabled={!isAdmin}
+                            title={adminTitle}
+                            onCheckedChange={() => handleToggle(rule)}
+                          />
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center justify-end gap-0.5">
@@ -699,6 +733,8 @@ export default function InterceptPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7"
+                              disabled={!isAdmin}
+                              title={adminTitle}
                               onClick={() => dispatch({ type: "editRuleOpened", rule })}
                             >
                               <PencilIcon className="h-3.5 w-3.5" />
@@ -707,6 +743,8 @@ export default function InterceptPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7 text-destructive hover:text-destructive"
+                              disabled={!isAdmin}
+                              title={adminTitle}
                               onClick={() => handleDelete(rule.id)}
                             >
                               <Trash2Icon className="h-3.5 w-3.5" />
