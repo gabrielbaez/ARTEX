@@ -109,6 +109,15 @@ test("editing a field clears that field's server message only", () => {
   assert.deepEqual(s.errors, { scopes: "bad scopes" });
 });
 
+test("the form ignores edits while a save is in flight, so the save's answer cannot silently drop them", () => {
+  let s = reduce([loaded(config()), edit("clientId", "client-1"), { type: "request/started", key: "save" }]);
+  s = reduce([edit("clientId", "client-2"), edit("clientSecret", "typed-during-save")], s);
+  assert.equal(s.form.clientId, "client-1");
+  assert.equal(s.form.clientSecret, "");
+  s = reduce([{ type: "request/finished", key: "save" }, edit("clientId", "client-3")], s);
+  assert.equal(s.form.clientId, "client-3");
+});
+
 test("a save makes the saved draft the new base and drops the typed secret", () => {
   const secret = "s3cr3t-value-typed";
   let s = reduce([
