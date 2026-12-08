@@ -2871,5 +2871,6 @@
   "Older entries are not shown.": "Các mục cũ hơn không được hiển thị.",
   "You don't have permission": "Bạn không có quyền",
   "Only approvers can decide": "Chỉ người phê duyệt mới có thể quyết định",
-  "Only admins can add rules": "Chỉ quản trị viên mới có thể thêm quy tắc"
+  "Only admins can add rules": "Chỉ quản trị viên mới có thể thêm quy tắc",
+  "Only admins can change this": "Chỉ quản trị viên mới có thể thay đổi mục này"
 }

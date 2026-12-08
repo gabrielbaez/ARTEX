@@ -36,6 +36,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useAdminGate } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
@@ -291,6 +292,7 @@ function SkillsOverview({
 
 // ── Page ──────────────────────────────────────────────────────────────────
 export default function SkillsPage() {
+  const { isAdmin, title: adminTitle } = useAdminGate();
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
   const { library, expanded, selected, editor, inlineCreate, newSkill, detailMcps, usage, pendingDelete, requests } =
     state;
@@ -667,7 +669,8 @@ export default function SkillsPage() {
                   size="icon"
                   variant="ghost"
                   className="size-5"
-                  title={t("New file")}
+                  title={isAdmin ? t("New file") : adminTitle}
+                  disabled={!isAdmin}
                   onClick={(e) => {
                     e.stopPropagation();
                     startCreate(skill, node.path, "file");
@@ -679,7 +682,8 @@ export default function SkillsPage() {
                   size="icon"
                   variant="ghost"
                   className="size-5"
-                  title={t("New folder")}
+                  title={isAdmin ? t("New folder") : adminTitle}
+                  disabled={!isAdmin}
                   onClick={(e) => {
                     e.stopPropagation();
                     startCreate(skill, node.path, "dir");
@@ -691,7 +695,8 @@ export default function SkillsPage() {
                   size="icon"
                   variant="ghost"
                   className="size-5"
-                  title={t("Delete folder")}
+                  title={isAdmin ? t("Delete folder") : adminTitle}
+                  disabled={!isAdmin}
                   onClick={(e) => {
                     e.stopPropagation();
                     setPendingDelete({ kind: "dir", skill, path: node.path });
@@ -745,7 +750,8 @@ export default function SkillsPage() {
               size="icon"
               variant="ghost"
               className="size-5"
-              title={t("Delete file")}
+              title={isAdmin ? t("Delete file") : adminTitle}
+              disabled={!isAdmin}
               onClick={(e) => {
                 e.stopPropagation();
                 setPendingDelete({ kind: "file", skill, path: node.path });
@@ -810,6 +816,8 @@ export default function SkillsPage() {
               size="sm"
               variant="outline"
               className="w-full"
+              disabled={!isAdmin}
+              title={adminTitle}
               onClick={() => dispatch({ type: "newSkillOpenChanged", open: true })}
             >
               <PlusIcon className="size-3.5" />
@@ -826,9 +834,9 @@ export default function SkillsPage() {
               size="sm"
               variant="outline"
               className="w-full"
-              disabled={uploading}
+              disabled={uploading || !isAdmin}
               onClick={() => uploadRef.current?.click()}
-              title={t("Upload a .zip archive containing SKILL.md")}
+              title={isAdmin ? t("Upload a .zip archive containing SKILL.md") : adminTitle}
             >
               <UploadIcon className="size-3.5" />
               {uploading ? t("Uploading…") : t("Upload archive")}
@@ -898,7 +906,8 @@ export default function SkillsPage() {
                           size="icon"
                           variant="ghost"
                           className="size-5"
-                          title={t("New file")}
+                          title={isAdmin ? t("New file") : adminTitle}
+                          disabled={!isAdmin}
                           onClick={(e) => {
                             e.stopPropagation();
                             startCreate(s.name, "", "file");
@@ -910,7 +919,8 @@ export default function SkillsPage() {
                           size="icon"
                           variant="ghost"
                           className="size-5"
-                          title={t("New folder")}
+                          title={isAdmin ? t("New folder") : adminTitle}
+                          disabled={!isAdmin}
                           onClick={(e) => {
                             e.stopPropagation();
                             startCreate(s.name, "", "dir");
@@ -922,7 +932,8 @@ export default function SkillsPage() {
                           size="icon"
                           variant="ghost"
                           className="size-5"
-                          title={t("Delete skill")}
+                          title={isAdmin ? t("Delete skill") : adminTitle}
+                          disabled={!isAdmin}
                           onClick={(e) => {
                             e.stopPropagation();
                             setPendingDelete({ kind: "skill", skill: s.name });
@@ -1079,6 +1090,7 @@ export default function SkillsPage() {
                             <Checkbox
                               aria-label={m.name}
                               checked={detailMcps.includes(m.name)}
+                              disabled={!isAdmin}
                               onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
                             />
                             {m.name}
@@ -1096,6 +1108,7 @@ export default function SkillsPage() {
                           <Checkbox
                             aria-label={a.name}
                             checked={(visibility[selectedSkill.name] ?? []).includes(a.id)}
+                            disabled={!isAdmin}
                             onCheckedChange={() => toggleVisibility(selectedSkill.name, a.id, a.name)}
                           />
                           {a.name}
@@ -1115,7 +1128,13 @@ export default function SkillsPage() {
                 <span className="font-medium text-foreground">{selected.skill}</span>
                 <span>/</span>
                 <span className="font-mono">{selected.path}</span>
-                <Button size="sm" className="ml-auto" onClick={saveFile} disabled={!dirty || saving}>
+                <Button
+                  size="sm"
+                  className="ml-auto"
+                  onClick={saveFile}
+                  disabled={!dirty || saving || !isAdmin}
+                  title={adminTitle}
+                >
                   {saving ? t("Saving…") : t("Save")}
                 </Button>
               </div>
@@ -1124,6 +1143,7 @@ export default function SkillsPage() {
               ) : (
                 <Textarea
                   className="flex-1 resize-none font-mono text-xs"
+                  readOnly={!isAdmin}
                   value={fileContent}
                   onChange={(e) => dispatch({ type: "fileEdited", content: e.target.value })}
                 />
