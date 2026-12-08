@@ -157,7 +157,7 @@ func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
 // Unknown paths and methods behave as before. The routes go through
 // handlerFor, the same chain Handler builds.
 func TestUntaggedRouteIsForbidden(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

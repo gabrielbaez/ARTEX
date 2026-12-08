@@ -78,7 +78,7 @@ func TestEnforceIsolation(t *testing.T) {
 // UI shows the degraded banner from it.
 func TestHealthReportsIsolation(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{jwtKey: key}
+	s := &Server{jwtKey: key, sessions: newMemSessions()}
 	WithIsolationStatus(IsolationStatus{Mode: IsolationDegraded, Reason: "the server is not root"})(s)
 
 	w := httptest.NewRecorder()

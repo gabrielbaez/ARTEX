@@ -7,7 +7,7 @@ import (
 )
 
 func TestSessionTokenNeverAuthenticatesFromURL(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
