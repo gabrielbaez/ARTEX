@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,6 +143,86 @@ func TestTargetGateEventFollowsTheRow(t *testing.T) {
 	}
 	e.reached("gate off", "PATCH", path, `{"target_gate":false}`, e.approverTok, 200)
 	e.one("decision.target_gate", "off", e.approver)
+}
+
+// The update itself says whether it changed the gate, from the row it locked: a patch that
+// leaves the gate alone reports nothing, one that flips it reports it, and of several that
+// race to the same value exactly one reports the change (so one event is written).
+func TestTargetGateChangeIsReportedByTheUpdate(t *testing.T) {
+	e := newDecisionEnv(t)
+	pg := e.s.m.pg
+	task := e.task("gate report")
+	taskID := mustAtoi64(t, task.ID)
+	conv, err := pg.CreateConversationGated("auto", fmt.Sprintf("gate report %d", time.Now().UnixNano()), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(conv.ID) })
+	on, off := true, false
+	name := "renamed"
+
+	// report runs n updates at once and counts the ones that said they changed the gate.
+	race := func(n int, update func() (bool, error)) int {
+		t.Helper()
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		changes := 0
+		for range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				changed, err := update()
+				if err != nil {
+					t.Error(err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if changed {
+					changes++
+				}
+			}()
+		}
+		wg.Wait()
+		return changes
+	}
+	taskUpdate := func(patch db.TaskPatch) (bool, error) {
+		_, changed, err := pg.UpdateTaskReport(taskID, patch)
+		return changed, err
+	}
+	convUpdate := func(patch db.ConversationPatch) (bool, error) {
+		_, changed, err := pg.UpdateConversationReport(conv.ID, patch)
+		return changed, err
+	}
+
+	if changed, err := taskUpdate(db.TaskPatch{TargetGate: &on}); err != nil || changed {
+		t.Fatalf("task: switching on a gate that is on: changed=%v err=%v", changed, err)
+	}
+	if changed, err := taskUpdate(db.TaskPatch{Name: &name}); err != nil || changed {
+		t.Fatalf("task: a rename: changed=%v err=%v", changed, err)
+	}
+	if n := race(8, func() (bool, error) { return taskUpdate(db.TaskPatch{TargetGate: &off}) }); n != 1 {
+		t.Fatalf("task: %d of 8 racing patches reported the change, want exactly 1", n)
+	}
+	if changed, err := taskUpdate(db.TaskPatch{TargetGate: &on}); err != nil || !changed {
+		t.Fatalf("task: switching on: changed=%v err=%v, want changed", changed, err)
+	}
+	if _, changed, err := pg.UpdateTaskReport(999999999, db.TaskPatch{TargetGate: &off}); err != nil || changed {
+		t.Fatalf("task that is not there: changed=%v err=%v", changed, err)
+	}
+
+	if changed, err := convUpdate(db.ConversationPatch{TargetGate: &on}); err != nil || changed {
+		t.Fatalf("conversation: switching on a gate that is on: changed=%v err=%v", changed, err)
+	}
+	title := "renamed"
+	if changed, err := convUpdate(db.ConversationPatch{Title: &title}); err != nil || changed {
+		t.Fatalf("conversation: a rename: changed=%v err=%v", changed, err)
+	}
+	if n := race(8, func() (bool, error) { return convUpdate(db.ConversationPatch{TargetGate: &off}) }); n != 1 {
+		t.Fatalf("conversation: %d of 8 racing patches reported the change, want exactly 1", n)
+	}
+	if got, changed, err := pg.UpdateConversationReport(999999999, db.ConversationPatch{TargetGate: &off}); err != nil || changed || got != nil {
+		t.Fatalf("conversation that is not there: %+v changed=%v err=%v", got, changed, err)
+	}
 }
 
 // A person who creates a task with companies, rules or an explicit gate decides those at
