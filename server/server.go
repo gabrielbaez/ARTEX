@@ -1384,12 +1384,37 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	// resume the engine for the opened task (idempotent — no-op if already running).
-	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
+	if t, ok := s.m.Task(req.ID); ok {
+		s.resumeSelectedTask(t)
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
+}
+
+// resumeSelectedTask resumes the engine for the opened task. Selecting a task is
+// a view action: queued (the concurrency cap holds, reconcile fills freed slots),
+// paused and terminal tasks are only viewed, never started or revived. The checks
+// run under concMu like every other admission, so a concurrent delete, pause or
+// queueing cannot interleave. A task reaching Run here was admitted earlier;
+// selection only restarts its loops (a start refused earlier, e.g. sandbox runner
+// down). An already started task only gets a planner nudge: Run would probe the
+// sandbox runner on every click, and a failed probe pauses a running task.
+// A first start may probe the runner for up to 5 s while concMu is held, as
+// startAdmittedTask does, so a slow runner briefly delays other admissions.
+func (s *Server) resumeSelectedTask(t *Task) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	if current, ok := s.m.Task(t.ID); !ok || current != t || !s.engine.beginTaskOperation(t.ID) {
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	if lifecycle := t.lifecycleSnapshot(); lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
+		return
+	}
+	if s.engine.Started(t.ID) {
+		t.Notify()
+		return
+	}
+	s.engine.Run(s.ctx, t)
 }
 
 // control pauses/resumes a task's autonomous execution (planner + workers);
