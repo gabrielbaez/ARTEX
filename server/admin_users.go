@@ -15,10 +15,27 @@ import (
 const (
 	errDisableSelf      = "You cannot disable your own account"
 	errDisableLastGlass = "The last enabled break-glass account cannot be disabled"
+	errDisableLastAdmin = "The last enabled admin cannot be disabled"
 	errUserNotFound     = "User not found"
 
 	auditPageDefault = 50
 )
+
+// signedInCaller returns the principal of r, or answers 401 (no live session) or
+// 503 (the session store cannot be read) and returns false. It checks no role:
+// the route's perm.Admin already did.
+func (s *Server) signedInCaller(w http.ResponseWriter, r *http.Request) (*Principal, bool) {
+	p, err := s.requestPrincipal(r)
+	if err != nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return nil, false
+	}
+	if p == nil {
+		writeErr(w, 401, "Unauthorized")
+		return nil, false
+	}
+	return p, true
+}
 
 // GET /api/admin/users — every user with its global roles, status and live
 // session count, in one query.
@@ -38,24 +55,19 @@ func (s *Server) adminUsersList(w http.ResponseWriter, r *http.Request) {
 
 // PATCH /api/admin/users/{id} {"disabled": bool} — disables the user (which
 // revokes its sessions, and the cached checks of them at once) or enables it.
-// 409 for one's own account and for the last enabled break-glass one, 404 for
-// an unknown id. Every outcome is audited.
+// 409 for one's own account, for the last enabled break-glass one and for the
+// last enabled admin, 404 for an unknown id. Every outcome is audited.
 func (s *Server) adminUserPatch(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	p, err := s.requestPrincipal(r)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	if p == nil {
-		writeErr(w, 401, "Unauthorized")
-		return
-	}
-	id, ok := pathInt(r, "id")
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
+		return
+	}
+	id, found := pathInt(r, "id")
+	if !found {
 		writeErr(w, 404, errUserNotFound)
 		return
 	}
@@ -78,19 +90,24 @@ func (s *Server) adminUserPatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errDisableSelf)
 		return
 	}
+	var changed bool
+	var err error
 	if *req.Disabled {
-		ok, err = s.disableUser(id)
+		changed, err = s.disableUser(id)
 	} else {
-		ok, err = pg.EnableUser(id)
+		changed, err = pg.EnableUser(id)
 	}
 	switch {
 	case errors.Is(err, db.ErrLastBreakGlass):
 		done(db.AuditFailure, "last_break_glass")
 		writeErr(w, 409, errDisableLastGlass)
+	case errors.Is(err, db.ErrLastAdmin):
+		done(db.AuditFailure, "last_admin")
+		writeErr(w, 409, errDisableLastAdmin)
 	case err != nil:
 		logSessionStoreError("user status change", err)
 		writeErr(w, 503, errDataSourceUnavailable)
-	case !ok:
+	case !changed:
 		writeErr(w, 404, errUserNotFound)
 	default:
 		done(db.AuditSuccess, "")
@@ -106,17 +123,12 @@ func (s *Server) adminUserRevokeSessions(w http.ResponseWriter, r *http.Request)
 	if pg == nil {
 		return
 	}
-	p, err := s.requestPrincipal(r)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	if p == nil {
-		writeErr(w, 401, "Unauthorized")
-		return
-	}
-	id, ok := pathInt(r, "id")
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
+		return
+	}
+	id, found := pathInt(r, "id")
+	if !found {
 		writeErr(w, 404, errUserNotFound)
 		return
 	}
