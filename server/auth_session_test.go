@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,16 +48,19 @@ func signLegacyJWT(key []byte, version int64, iat, exp *jwt.NumericDate) (string
 }
 
 // memSessions is an in-memory sessionStore with one user (ARTEX, id 1, unless
-// a test changes it). err, when set, fails every call. onGet, when set, runs
+// a test changes it) who holds every role, as in local mode; a test sets roles
+// to change that. err, when set, fails every call. onGet, when set, runs
 // inside GetSession after the row is read; onUser likewise in
 // GetUserByUsername.
 type memSessions struct {
 	mu         sync.Mutex
 	user       *db.User
+	roles      []string
 	rows       map[string]*db.UserSession
 	gets       int
 	touches    int
 	lastLogins int
+	roleReads  int
 	err        error
 	onGet      func(id string)
 	onUser     func()
@@ -73,7 +78,24 @@ func testHash(t *testing.T, pw string) string {
 
 func newMemSessions() *memSessions {
 	return &memSessions{rows: map[string]*db.UserSession{},
-		user: &db.User{ID: 1, Username: artexUsername, DisplayName: artexUsername}}
+		user:  &db.User{ID: 1, Username: artexUsername, DisplayName: artexUsername},
+		roles: slices.Clone(db.RoleOrder)}
+}
+
+// setRoles changes the roles the store reports from now on, as a binding
+// change in the database would.
+func (m *memSessions) setRoles(roles ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roles = roles
+}
+
+// GlobalRoles is the legacy-token path's role read; roleReads counts it.
+func (m *memSessions) GlobalRoles(int64) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roleReads++
+	return slices.Clone(m.roles), m.err
 }
 
 func (m *memSessions) GetUserByUsername(name string) (*db.User, error) {
@@ -134,6 +156,7 @@ func (m *memSessions) GetSession(id string) (*db.UserSession, error) {
 	if s, ok := m.rows[id]; ok {
 		c := *s
 		c.UserDisabled = m.user.DisabledAt != nil
+		c.Roles = slices.Clone(m.roles)
 		row = &c
 	}
 	onGet := m.onGet
@@ -922,8 +945,8 @@ func TestRequireAuthPassesPrincipal(t *testing.T) {
 		who = s.approver(r)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), requestWithToken("POST", "/api/tasks/1/x", tok))
-	want := Principal{UserID: 7, Username: "alice", DisplayName: "Alice A.", SessionID: tokenJTI(t, s, tok)}
-	if p == nil || *p != want || who != "alice" {
+	want := Principal{UserID: 7, Username: "alice", DisplayName: "Alice A.", SessionID: tokenJTI(t, s, tok), Roles: db.RoleOrder}
+	if p == nil || !reflect.DeepEqual(*p, want) || who != "alice" {
 		t.Errorf("principal=%+v approver=%q, want %+v and alice", p, who, want)
 	}
 }

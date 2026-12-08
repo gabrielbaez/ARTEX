@@ -44,7 +44,7 @@ func TestEveryRouteHasPermission(t *testing.T) {
 		switch p {
 		case perm.Public:
 			public = append(public, pattern)
-		case perm.Authenticated:
+		case perm.Session, perm.Authenticated, perm.Admin, perm.Approver:
 		default:
 			t.Errorf("%s: unknown permission %v", pattern, p)
 		}
@@ -141,7 +141,7 @@ func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
 	h := s.Handler()
 	wildcard := regexp.MustCompile(`\{[^}]*\}`)
 	for pattern, p := range s.apiRoutes().perms {
-		if p != perm.Authenticated {
+		if p == perm.Public {
 			continue
 		}
 		method, path, _ := strings.Cut(pattern, " ")
@@ -256,7 +256,7 @@ func TestAuthPrefixIsNotExempt(t *testing.T) {
 		checked++
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
-		if got := rec.Code == 401; got != (p == perm.Authenticated) {
+		if got := rec.Code == 401; got != (p != perm.Public) {
 			t.Errorf("%s without a session: status %d, but the permission is %v", pattern, rec.Code, p)
 		}
 	}

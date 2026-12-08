@@ -115,8 +115,8 @@ packages share a Postgres service and use suffixed per-package databases
 The sign-in core is in place; there is no way to switch it on yet. The admin API and
 the draft, test and activate steps arrive in a later phase, and no environment
 variable or flag activates it. Until then a provider row (`identity_providers`) can
-only be inserted by hand, and role gating on routes is not in this phase, so do not
-activate one on a shared instance.
+only be inserted by hand. Routes are gated by role (below), but nothing yet revokes the
+sessions issued by password, so do not activate one on a shared instance.
 
 What an active provider does:
 
@@ -145,6 +145,23 @@ What an active provider does:
   as the model endpoints: https only, public addresses only, redirects stay on the
   origin. A provider on a private address needs its `host:port` in
   `ARTEX_LLM_PRIVATE_ENDPOINTS`.
+
+What a role allows (the route table is in `server/route_perms_test.go`; the server
+checks it on every request, the console only hides what would be refused):
+
+- `admin`: global configuration and shared secrets (settings, LLM, MCP, tools, skills
+  and agents writes, notifications, chat bots, proxy pool, rewrite rules and tamper
+  hooks, server logs, standing intercept rules, asset sync).
+- `approver`: the human decisions on pending approvals, and everything that grants a
+  worker egress: operator-approved scope on a task or a company (creating or deleting
+  a company, retargeting a task). Admin does not include it: put the people who do
+  both in both groups.
+- `operator`: everything else an engagement needs (tasks, chats, findings, traffic
+  reads, workspace, a task's own credentials). A user with no role gets 403 on
+  everything except `/api/auth/me` and `/api/auth/logout`.
+
+A role change reaches an open session within two seconds, and at once for the user's
+next sign-in.
 
 Provider settings for the identity provider's side (Okta): an application of type
 **Web**, grant **Authorization Code** with PKCE, sign-in redirect URI
