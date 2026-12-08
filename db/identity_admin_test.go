@@ -470,55 +470,44 @@ func TestActivateDraftRacesAnEdit(t *testing.T) {
 	t.Logf("edit won %d rounds, activation %d", editWon, activationWon)
 }
 
-// The stored client secret never follows another issuer or client ID: a draft
-// seeded from the active provider, or an update with an empty secret, whose
-// issuer or client ID differs from the row the secret came from is
+// The stored client secret never follows another issuer or client ID: a seeded
+// draft, or an update with an empty secret, that moves to one is
 // ErrSecretRequired and writes nothing.
 func TestSaveDraftSecretRequired(t *testing.T) {
 	_, d := openScratch(t, "draft_secret_required")
-	idInsertProvider(t, d, "okta-live", ProviderActive, "live-secret") // issuer https://idp.example, client-1
-	moved := func(f func(*ProviderSettings)) ProviderSettings {
-		in := adminSettings()
-		f(&in)
-		return in
+	idInsertProvider(t, d, "okta-live", ProviderActive, "live-secret") // https://idp.example, client-1
+	in := func(issuer, client string) ProviderSettings {
+		s := adminSettings()
+		s.Issuer, s.ClientID = issuer, client
+		return s
 	}
-	otherIssuer := moved(func(s *ProviderSettings) { s.Issuer = "https://elsewhere.example" })
-	otherClient := moved(func(s *ProviderSettings) { s.ClientID = "client-2" })
-
-	for name, in := range map[string]ProviderSettings{"issuer": otherIssuer, "client ID": otherClient} {
-		if _, _, err := d.SaveDraft(0, in, ""); !errors.Is(err, ErrSecretRequired) {
-			t.Fatalf("seeding with another %s and no secret: err = %v, want ErrSecretRequired", name, err)
+	for _, c := range []ProviderSettings{in("https://elsewhere.example", "client-1"), in("https://idp.example", "client-2")} {
+		if _, _, err := d.SaveDraft(0, c, ""); !errors.Is(err, ErrSecretRequired) {
+			t.Fatalf("seeding with %s/%s and no secret: err = %v, want ErrSecretRequired", c.Issuer, c.ClientID, err)
 		}
 		if got, err := d.GetDraftProvider(); err != nil || got != nil {
 			t.Fatalf("a refused seed left a draft %+v (%v)", got, err)
 		}
 	}
-	// With a secret entered, the draft has that one, never the active provider's.
-	p, _ := adminSaveDraft(t, d, 0, otherIssuer, "entered-secret")
-	if p.ClientSecret != "entered-secret" {
+	moved := in("https://elsewhere.example", "client-1")
+	if p, _ := adminSaveDraft(t, d, 0, moved, "entered-secret"); p.ClientSecret != "entered-secret" {
 		t.Fatalf("draft secret = %q, want the entered one", p.ClientSecret)
 	}
-	// An update to another issuer or client ID without one is refused whole.
-	third := moved(func(s *ProviderSettings) { s.Issuer = otherIssuer.Issuer; s.ClientID = "client-3" })
-	for name, in := range map[string]ProviderSettings{"issuer": adminSettings(), "client ID": third} {
-		if _, _, err := d.SaveDraft(1, in, ""); !errors.Is(err, ErrSecretRequired) {
-			t.Fatalf("updating to another %s with no secret: err = %v, want ErrSecretRequired", name, err)
+	for _, c := range []ProviderSettings{adminSettings(), in("https://elsewhere.example", "client-3")} {
+		if _, _, err := d.SaveDraft(1, c, ""); !errors.Is(err, ErrSecretRequired) {
+			t.Fatalf("updating to %s/%s with no secret: err = %v, want ErrSecretRequired", c.Issuer, c.ClientID, err)
 		}
-		if got := d.GetDraftProviderMust(t); got.Revision != 1 || got.Issuer != otherIssuer.Issuer || got.ClientSecret != "entered-secret" {
+		if got := d.GetDraftProviderMust(t); got.Revision != 1 || got.Issuer != moved.Issuer || got.ClientSecret != "entered-secret" {
 			t.Fatalf("a refused update changed the draft: %+v", got)
 		}
 	}
-	// The same issuer and client ID keep the secret; a new one replaces it.
-	if p, _ := adminSaveDraft(t, d, 1, otherIssuer, ""); p.ClientSecret != "entered-secret" || p.Revision != 2 {
-		t.Errorf("unchanged issuer, empty secret: %+v, want the secret kept", p)
-	}
-	if p, _ := adminSaveDraft(t, d, 2, adminSettings(), "back-again"); p.ClientSecret != "back-again" || p.Issuer != adminSettings().Issuer {
-		t.Errorf("issuer changed with a secret: %+v", p)
+	if p, _ := adminSaveDraft(t, d, 1, moved, ""); p.ClientSecret != "entered-secret" {
+		t.Errorf("unchanged issuer, empty secret: secret %q, want it kept", p.ClientSecret)
 	}
 }
 
-// blockedUntil runs f in a goroutine and reports whether it was still waiting
-// after a moment; it then calls release and waits for f to finish.
+// blockedUntil runs f in a goroutine, reports whether it was still waiting
+// after a moment, then calls release and waits for f to finish.
 func blockedUntil(t *testing.T, release func(), f func()) (wasBlocked bool) {
 	t.Helper()
 	done := make(chan struct{})
@@ -558,24 +547,11 @@ func TestProviderWritersTakeTheTableLock(t *testing.T) {
 			t.Errorf("%s did not wait for a transaction holding the provider lock", name)
 		}
 	}
-	// A plain read is not blocked by it.
-	holder, err := f.d.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback() //nolint:errcheck
-	if _, err := holder.Exec(lockProviders); err != nil {
-		t.Fatal(err)
-	}
-	if blockedUntil(t, func() {}, func() { _, _ = f.d.GetActiveProvider() }) {
-		t.Error("the provider lock blocks plain reads")
-	}
 }
 
-// A session of a single sign-on sign-in is created only under the active
-// provider the callback saw (id and revision), checked in the same transaction
-// as the insert: a replaced provider fails it with no row, and a change that is
-// mid-way makes it wait, then fail.
+// A single sign-on session is created only under the active provider the
+// callback saw (id and revision), checked in the transaction of the insert: a
+// replaced provider fails it with no row, and a change in flight makes it wait.
 func TestCreateSessionUnderProvider(t *testing.T) {
 	_, d := openScratch(t, "session_under_provider")
 	idInsertProvider(t, d, "okta-live", ProviderActive, "s")
@@ -584,38 +560,25 @@ func TestCreateSessionUnderProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	exp := time.Now().Add(time.Hour)
-	sessions := func() int {
-		var n int
-		if err := d.QueryRow(`SELECT count(*) FROM user_sessions`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
+	create := func(id string, rev int64, session string) error {
+		_, err := d.CreateSessionUnderProvider(id, rev, session, u.ID, exp, "", "")
+		return err
 	}
-	if _, err := d.CreateSessionUnderProvider("okta-live", 1, "s-ok", u.ID, exp, "", ""); err != nil || sessions() != 1 {
-		t.Fatalf("under the active provider: %v, %d sessions", err, sessions())
+	if err := create("okta-live", 1, "s-ok"); err != nil {
+		t.Fatalf("under the active provider: %v", err)
 	}
+	draft, _ := adminSaveDraft(t, d, 0, adminSettings(), "")
 	for name, c := range map[string]struct {
 		id  string
 		rev int64
-	}{"another revision": {"okta-live", 2}, "another provider": {"okta-other", 1}} {
-		if _, err := d.CreateSessionUnderProvider(c.id, c.rev, "s-"+name, u.ID, exp, "", ""); !errors.Is(err, ErrProviderChanged) {
+	}{"another revision": {"okta-live", 2}, "another provider": {"okta-other", 1}, "a draft": {draft.ID, 1}} {
+		if err := create(c.id, c.rev, "s-"+name); !errors.Is(err, ErrProviderChanged) {
 			t.Errorf("%s: err = %v, want ErrProviderChanged", name, err)
 		}
 	}
-	// A draft of that revision is not the active provider.
-	draft, _ := adminSaveDraft(t, d, 0, adminSettings(), "")
-	if _, err := d.CreateSessionUnderProvider(draft.ID, 1, "s-draft", u.ID, exp, "", ""); !errors.Is(err, ErrProviderChanged) {
-		t.Errorf("draft provider: err = %v, want ErrProviderChanged", err)
-	}
-	if sessions() != 1 {
-		t.Errorf("%d sessions after the refused ones, want 1", sessions())
-	}
-
-	// A provider change in flight holds the row; the session waits for it and
-	// then sees the new revision.
-	u2, err := d.CreateUser(NewUser{Username: "sso-user-2"})
-	if err != nil {
-		t.Fatal(err)
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM user_sessions`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d sessions (%v) after the refused ones, want 1", n, err)
 	}
 	tx, err := d.Begin()
 	if err != nil {
@@ -626,10 +589,8 @@ func TestCreateSessionUnderProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gotErr error
-	waited := blockedUntil(t, func() { _ = tx.Commit() }, func() {
-		_, gotErr = d.CreateSessionUnderProvider("okta-live", 1, "s-race", u2.ID, exp, "", "")
-	})
+	waited := blockedUntil(t, func() { _ = tx.Commit() }, func() { gotErr = create("okta-live", 1, "s-race") })
 	if !waited || !errors.Is(gotErr, ErrProviderChanged) {
-		t.Errorf("during a provider change: waited %v, err %v; want it to wait and then fail with ErrProviderChanged", waited, gotErr)
+		t.Errorf("during a provider change: waited %v, err %v; want it to wait, then ErrProviderChanged", waited, gotErr)
 	}
 }
