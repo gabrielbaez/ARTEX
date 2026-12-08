@@ -1,0 +1,83 @@
+# Roles and privileges
+
+ARTEX has three roles. A user can hold any combination of them. In single sign-on mode they come from Okta group membership. In local mode, the `ARTEX` account holds all three.
+
+| Role | Who it is for | In one line |
+|---|---|---|
+| **Admin** | The people who run the ARTEX installation | Changes global configuration, secrets and the agent platform |
+| **Approver** | The people who decide what a test may reach | Lets traffic out: decides intercepts, approves scope, adds allow rules |
+| **Operator** | Everyone who runs engagements | Creates and runs tasks and chats, and reads results |
+
+The roles don't include each other. **Admin does not imply Approver**, and neither role includes Operator's work by default. That separation is deliberate: the person who configures ARTEX, or who runs a test, is not automatically the person who decides what that test may reach. On a small team you can put the same people in several Okta groups.
+
+A signed-in user with **no role** can only see who they are and sign out. Every other API answers `403 Forbidden`.
+
+The server enforces every rule below. The console hides or disables controls to match, but the server's answer is what counts.
+
+## How roles are assigned
+
+| Mode | Source of roles | Change takes effect |
+|---|---|---|
+| Single sign-on (Okta) | Membership of the three configured Okta groups (admin, operator, approver group), read at each sign-in. A user in none of them is refused. | Next sign-in. A user removed from every group has their open sessions ended at their next sign-in attempt. Disable or revoke in ARTEX to cut access at once. |
+| Local (no SSO) | The `ARTEX` account holds Admin, Operator and Approver. | Always |
+
+Rows marked **(P4)** describe controls that arrive with the identity administration release.
+
+## Privileges by area
+
+✅ allowed · ❌ refused (403) · 👁 read only
+
+| Area | Admin | Approver | Operator |
+|---|---|---|---|
+| **Tasks**: create, run, pause, resume, stop, delete, archive | ✅ * | ✅ * | ✅ |
+| Task credentials (add, remove; passwords are masked when read back) | ✅ * | ✅ * | ✅ |
+| Task allow rules (on a task, a template or a task rule); target gate on→off on a task or chat | ❌ unless also Approver | ✅ | ❌ |
+| Start a task from a template that carries allow rules | ❌ unless also Approver | ✅ | ❌ |
+| Task block rules, target gate off→on, attach companies an approver already approved | ✅ * | ✅ * | ✅ |
+| Retarget a task to a new host | ❌ unless also Approver | ✅ | ❌ |
+| Task scope (add or approve) | ❌ unless also Approver | ✅ | ❌ |
+| **Chats**: create, message, upload (normal agents) | ✅ * | ✅ * | ✅ |
+| Chats, task chat or finding retests with an agent bound to a platform tool (by default the **Auto** agent, which can create MCP servers, tools and skills) | ✅ | ❌ unless also Admin | ❌ |
+| **Intercepts**: decide pending requests (allow or deny, single or batch) | ❌ unless also Approver | ✅ | ❌ |
+| Intercepts: "always allow" (creates a standing global rule) | ✅ | ❌ unless also Admin | ❌ |
+| Global intercept rules, asset intercept rules, judge and tool config, target-gate exemptions | ✅ | 👁 | 👁 |
+| **Companies**: create, add scope, delete | ❌ unless also Approver | ✅ | ❌ |
+| Companies and assets: browse; add, delete and re-attribute assets (assets do not grant egress) | ✅ | ✅ | ✅ |
+| **Traffic**: browse, search, replay | ✅ | ✅ | ✅ |
+| Traffic: delete all; rewrite rules; tamper hooks; browser-extension upload | ✅ | ❌ | ❌ |
+| **Settings**, LLM providers and profiles, MCP servers, tools, notification channels, chat bridges, proxy pool, sync | ✅ | ❌ | ❌ |
+| Agents and skills: read | ✅ | ✅ | ✅ |
+| Agents and skills: create, edit, delete, triggers, visibility | ✅ | ❌ | ❌ |
+| LLM call recordings, server logs | ✅ | ❌ | ❌ |
+| Workspace (browse, upload, write, delete), reports, dashboards, statistics | ✅ | ✅ | ✅ |
+| Sign-in identity and sign-out (`/api/auth/me`, `/api/auth/logout`) | ✅ | ✅ | ✅ (also with no role) |
+
+\* Any role can do everyday operator work (tasks, chats, browsing). Holding Admin or Approver alone still counts as being signed in with a role.
+
+## RACI for key activities
+
+R = Responsible (does it) · A = Accountable (owns the decision) · C = Consulted · I = Informed
+
+| Activity | Admin | Approver | Operator | Okta administrator |
+|---|---|---|---|---|
+| Configure and run the ARTEX installation (settings, LLM, MCP, tools, notifications) | **A/R** | I | I | |
+| Configure single sign-on and group mapping (P4) | **A/R** | I | I | C |
+| Grant or remove a person's access (Okta group membership) | A | I | I | **R** |
+| Cut a person's access at once (disable or revoke sessions, P4) | **A/R** | I | I | I |
+| Create and run an engagement task or chat | I | C | **A/R** | |
+| Decide what a task may reach (scope, allow rules, intercept decisions) | I | **A/R** | C | |
+| Turn a task's target gate off | | **A/R** | C | |
+| Write global intercept rules and exemptions | **A/R** | C | I | |
+| Use the Auto agent to add MCP servers, tools or skills | **A/R** | | I | |
+| Review findings and reports | I | I | **A/R** | |
+| Host recovery when sign-in is broken (`artex -identity-recover`, P4) | **A/R** (host access) | I | I | C |
+
+## Other ways in
+
+| Path | Rule |
+|---|---|
+| Telegram chat bridge | Works in local mode. While single sign-on is active it refuses every change (task control, chats, approvals), because a chat account is not an ARTEX user. |
+| Browser extension | Its upload needs an Admin token. It is unsupported while single sign-on is active, until personal access tokens exist. |
+| Password sign-in, first-time setup, change password | Local mode only. All refused while single sign-on is active, for every account including `ARTEX`. |
+
+See [OPS.md](OPS.md) for setup and [SECURITY.md](../SECURITY.md) for reporting issues.

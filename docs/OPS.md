@@ -146,8 +146,9 @@ What an active provider does:
   origin. A provider on a private address needs its `host:port` in
   `ARTEX_LLM_PRIVATE_ENDPOINTS`.
 
-What a role allows (the route table is in `server/route_perms_test.go`; the server
-checks it on every request, the console only hides what would be refused):
+What a role allows (a full privilege table and RACI is in [ROLES.md](ROLES.md); the
+route table is in `server/route_perms_test.go`; the server checks it on every request,
+the console only hides what would be refused):
 
 - `admin`: global configuration and shared secrets (settings, LLM, MCP, tools, skills
   and agents writes, notifications, chat bots, proxy pool, rewrite rules and tamper
