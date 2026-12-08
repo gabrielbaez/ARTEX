@@ -55,6 +55,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	defer setARTEXPassword(t, m.pg, "")()
 
 	stamp := time.Now().UnixNano()
 	s := &Server{
@@ -191,6 +192,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	defer setARTEXPassword(t, m.pg, "")()
 
 	stamp := time.Now().UnixNano()
 	s := &Server{

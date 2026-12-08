@@ -238,6 +238,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			OnUnavailable: s.pauseTaskForSandboxFailure,
 		})
 	}
+	s.migrateAuthPassword()
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()

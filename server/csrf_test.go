@@ -104,6 +104,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, td, td, td)
 	defer stopTestServer(t, s, cancel)
+	defer setARTEXPassword(t, m.pg, "")() // after New: it may have moved a setting's password onto ARTEX
 
 	stamp := time.Now().UnixNano()
 	s.authHashKey = fmt.Sprintf("test.password_hash.%d", stamp)

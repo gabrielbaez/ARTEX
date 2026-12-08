@@ -2,12 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -250,15 +252,15 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
-	clearPassword := func() {
-		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, authPassKey, authPwdVersionKey); err != nil {
-			t.Fatal(err)
-		}
-	}
-	clearPassword()
-	defer clearPassword()
-
-	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	defer setARTEXPassword(t, m.pg, "")()
+	stamp := time.Now().UnixNano()
+	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef"),
+		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
+		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp)}
+	defer func() {
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+	}()
+	clearPassword := func() { setARTEXPassword(t, m.pg, "") }
 	s.initSetupToken()
 	setupToken := s.setupToken
 	if setupToken == "" {
@@ -279,16 +281,16 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 			t.Fatalf("%s setup token: status=%d want 403 without a token; body=%s", name, w.Code, w.Body.String())
 		}
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash != "" {
-		t.Fatalf("a rejected request changed the password state: hash set=%v err=%v", hash != "", err)
+	if u, err := m.pg.GetUserByUsername(artexUsername); err != nil || u == nil || u.PasswordHash != "" {
+		t.Fatalf("a rejected request changed the password state: user=%+v err=%v", u, err)
 	}
 
 	ok := `{"password":"correct horse battery","setup_token":"` + setupToken + `"}`
 	if w := post(ok); w.Code != 200 || !strings.Contains(w.Body.String(), `"token"`) {
 		t.Fatalf("right setup token: status=%d want 200 with a token; body=%s", w.Code, w.Body.String())
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash == "" {
-		t.Fatalf("password not stored: err=%v", err)
+	if u, err := m.pg.GetUserByUsername(artexUsername); err != nil || u == nil || u.PasswordHash == "" {
+		t.Fatalf("password not stored on the user: err=%v", err)
 	}
 
 	// The token is spent: even with the password row removed, it is refused.
