@@ -69,13 +69,13 @@ func idWantRoles(t *testing.T, d *DB, userID int64, want ...string) {
 	}
 }
 
-// The migration seeds ARTEX with a local admin binding, keeps the provider and
-// binding rules in the database, and runs again over existing tables without
-// changing them.
+// The migrations seed ARTEX with local admin, operator and approver bindings,
+// keep the provider and binding rules in the database, and run again over
+// existing tables without changing them.
 func TestIdentityMigration(t *testing.T) {
 	dsn, d := openScratch(t, "identity_mig")
 	artex := mustBreakGlass(t, d)
-	idWantRoles(t, d, artex.ID, "admin/local")
+	idWantRoles(t, d, artex.ID, "admin/local", "operator/local", "approver/local")
 
 	t.Run("one provider per state", func(t *testing.T) {
 		idInsertProvider(t, d, "okta-live", ProviderActive, "s")
@@ -126,7 +126,7 @@ func TestIdentityMigration(t *testing.T) {
 		if _, err := d.Exec(`DELETE FROM companies WHERE id=$1`, companyID); err != nil {
 			t.Fatal(err)
 		}
-		idWantRoles(t, d, artex.ID, "admin/local")
+		idWantRoles(t, d, artex.ID, "admin/local", "operator/local", "approver/local")
 	})
 
 	t.Run("every CHECK constraint is named", func(t *testing.T) {
@@ -157,7 +157,7 @@ WHERE contype='c' AND conrelid IN ('identity_providers'::regclass, 'role_binding
 	t.Run("running it again changes nothing", func(t *testing.T) {
 		// The seed is not written twice, and the providers stay.
 		d := rerunUsersMigration(t, d, dsn)
-		idWantRoles(t, d, mustBreakGlass(t, d).ID, "admin/local")
+		idWantRoles(t, d, mustBreakGlass(t, d).ID, "admin/local", "operator/local", "approver/local")
 		var n int
 		if err := d.QueryRow(`SELECT count(*) FROM identity_providers`).Scan(&n); err != nil || n != 2 {
 			t.Fatalf("providers after the rerun = %d, %v; want 2", n, err)
@@ -481,7 +481,7 @@ func TestProvisionOIDCUsernameCollisions(t *testing.T) {
 		}
 	}
 	artex := mustBreakGlass(t, d)
-	idWantRoles(t, d, artex.ID, "admin/local")
+	idWantRoles(t, d, artex.ID, "admin/local", "operator/local", "approver/local")
 
 	// Equal names get a suffix that depends on the identity, in any letter case.
 	first := idProvision(t, d, "00u-c1", OIDCClaims{PreferredUsername: "Carol"}, RoleApprover)
