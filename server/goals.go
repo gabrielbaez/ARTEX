@@ -233,6 +233,16 @@ func (s *Server) admitTaskFor(t *Task, mode string, requirePaused, blockTimeoutR
 		}
 		return false, err
 	}
+	if by != nil {
+		action, summary := "resume", "Task resumed"
+		if mode == "bootstrap" {
+			action, summary = "start", "Task started"
+		}
+		if shouldQueue {
+			summary += " (queued)"
+		}
+		s.recordAction(t, by, action, summary, map[string]any{"queued": shouldQueue})
+	}
 	if wasPaused {
 		// Leaving a pause credits the paused interval onto deadline_at; the
 		// engine's cached deadline must follow or it still fires at the old one.

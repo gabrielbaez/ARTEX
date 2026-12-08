@@ -330,6 +330,14 @@ ALTER TABLE activity ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{
 -- task's graph/assets/goal are untouched. NULL == legacy rows == segment 0 (the
 -- original session). Only worker='mainagent' rows carry it.
 ALTER TABLE activity ADD COLUMN IF NOT EXISTS main_seg INTEGER;
+-- Who did it (fork migration 9006 adds the user reference and the actor_kind check; users does
+-- not exist yet here). actor_kind: human (actor_user_id and actor_name say who), automated (no
+-- actor) or legacy (a row from before this column). Rows that exist when the column is added are
+-- legacy; every row written after has the default, automated, unless its writer names a person.
+ALTER TABLE activity ADD COLUMN IF NOT EXISTS actor_user_id BIGINT;
+ALTER TABLE activity ADD COLUMN IF NOT EXISTS actor_name TEXT;
+ALTER TABLE activity ADD COLUMN IF NOT EXISTS actor_kind TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE activity ALTER COLUMN actor_kind SET DEFAULT 'automated';
 CREATE INDEX IF NOT EXISTS idx_act_node  ON activity(exploration_id, node_id, id);
 CREATE INDEX IF NOT EXISTS idx_act_since ON activity(exploration_id, id);
 CREATE INDEX IF NOT EXISTS idx_act_tool_call ON activity(exploration_id, tool_use_id, id)

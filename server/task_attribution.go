@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"strconv"
@@ -137,4 +138,78 @@ func (s *Server) agentCreatedAttribution(ctx context.Context, callerTaskID int64
 		return &creator, db.TaskCreatedViaAgent
 	}
 	return nil, db.TaskCreatedViaAgent
+}
+
+// actorCtxKey carries the person behind a request into code that has no request
+// (RetargetTask), so the activity row it writes can name them.
+type actorCtxKey struct{}
+
+func withActorContext(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, actorCtxKey{}, p)
+}
+
+func actorFromContext(ctx context.Context) *Principal {
+	p, _ := ctx.Value(actorCtxKey{}).(*Principal)
+	return p
+}
+
+// actorName is the name an activity row snapshots for a person.
+func actorName(p *Principal) string {
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	return p.Username
+}
+
+// actedBy marks an activity row as done by p, with a snapshot of their name. With no
+// person it is returned as it is: an automated row.
+func actedBy(a db.Activity, p *Principal) db.Activity {
+	if id := p.userIDPtr(); id != nil {
+		a.ActorUserID, a.ActorName, a.ActorKind = id, actorName(p), db.ActorKindHuman
+	}
+	return a
+}
+
+// recordAction writes a human action on t (a pause, a start, a scope edit, ...) to
+// the task's activity history, naming who did it. It records nothing without a
+// person: automated work writes its own rows, with no actor.
+func (s *Server) recordAction(t *Task, by *Principal, action, summary string, extra map[string]any) {
+	if by.userIDPtr() == nil || t == nil || s.engine == nil || t.Store == nil {
+		return
+	}
+	meta := map[string]any{"action": action, "task_id": t.ID}
+	for k, v := range extra {
+		meta[k] = v
+	}
+	raw, _ := json.Marshal(meta)
+	s.engine.emitActivity(t, actedBy(db.Activity{Worker: "system", Kind: "task_action", Summary: summary, Metadata: raw}, by))
+}
+
+// fullTaskDTO is the task as the list reports it: the DTO plus its attribution.
+// A response that replaces a task on the client must carry it, or the client
+// would lose who created it.
+func (s *Server) fullTaskDTO(t *Task) TaskDTO {
+	one := []TaskDTO{taskDTO(t, s.resolvedTaskStatus(t))}
+	s.applyTaskAttribution(one, []*Task{t})
+	return one[0]
+}
+
+// activityDTOsWithActors is activityDTOs with the live names of the people behind
+// human rows, from one users query. A user who no longer exists leaves the
+// snapshot: actor stays null and actor_name keeps their name.
+func (s *Server) activityDTOsWithActors(in []db.Activity) []ActivityDTO {
+	out := activityDTOs(in)
+	var ids []int64
+	for _, a := range in {
+		if a.ActorUserID != nil {
+			ids = append(ids, *a.ActorUserID)
+		}
+	}
+	refs := s.userRefs(positiveIDs(ids))
+	for i, a := range in {
+		if a.ActorUserID != nil {
+			out[i].Actor = refs[*a.ActorUserID]
+		}
+	}
+	return out
 }

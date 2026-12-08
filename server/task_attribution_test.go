@@ -391,3 +391,230 @@ func TestSpawnTaskAttribution(t *testing.T) {
 
 // The chat bridge and the orchestrator pause and resume as the system, never as a person.
 var _ = agent.AbortPausedByUser
+
+// actions returns the task's task_action rows by action, oldest first.
+func taskActions(t *testing.T, task *Task) map[string][]db.Activity {
+	t.Helper()
+	rows, _, err := task.Store.ActivityList(nil, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]db.Activity{}
+	for _, a := range rows {
+		if a.Kind != "task_action" {
+			continue
+		}
+		var meta struct {
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(a.Metadata, &meta); err != nil {
+			t.Fatalf("task_action metadata %s: %v", a.Metadata, err)
+		}
+		out[meta.Action] = append(out[meta.Action], a)
+	}
+	return out
+}
+
+func wantHuman(t *testing.T, step string, rows []db.Activity, who *db.User) {
+	t.Helper()
+	if len(rows) != 1 {
+		t.Fatalf("%s: %d rows, want 1", step, len(rows))
+	}
+	a := rows[0]
+	if a.ActorKind != db.ActorKindHuman || a.ActorUserID == nil || *a.ActorUserID != who.ID || a.ActorName != who.Username {
+		t.Fatalf("%s: row = kind %q actor %v name %q, want human %d %q", step, a.ActorKind, a.ActorUserID, a.ActorName, who.ID, who.Username)
+	}
+}
+
+// A person's action on a task is in its activity history with their id and a
+// name snapshot; the system's own rows are automated with no actor, and an
+// automated pause or resume writes no action at all. The list names the person
+// from the users table, and keeps the snapshot after the account is deleted.
+func TestHumanActionsCarryTheActor(t *testing.T) {
+	f := newAttributionFixture(t)
+	alice, bob := f.user("alice"), f.user("bob")
+	task := f.task("activity actors")
+
+	// A person pauses and resumes it.
+	if _, err := f.s.applyTaskControlFor(task, "pause", nil, principalOfUser(alice)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.applyTaskControlFor(task, "resume", nil, principalOfUser(bob)); err != nil {
+		t.Fatal(err)
+	}
+	acts := taskActions(t, task)
+	wantHuman(t, "pause", acts["pause"], alice)
+	wantHuman(t, "resume of a task that never ran is its start", acts["start"], bob)
+
+	// The automated paths: no principal, no action row.
+	if _, err := f.s.applyTaskControlWithCause(task, "pause", agent.AbortPausedByOrchestrator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.applyTaskControl(task, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	if acts := taskActions(t, task); len(acts["pause"]) != 1 || len(acts["start"]) != 1 || len(acts["resume"]) != 0 {
+		t.Fatalf("an automated pause or resume wrote an action row: %d pause, %d start, %d resume", len(acts["pause"]), len(acts["start"]), len(acts["resume"]))
+	}
+	// A row the system writes is automated, with no actor.
+	auto := f.s.engine.emitActivity(task, db.Activity{Worker: "system", Kind: "text", Summary: "scheduler admitted the task"})
+	rows, _, err := task.Store.ActivityPage(db.ActivitySessionFilter{}, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[int64]db.Activity{}
+	for _, a := range rows {
+		byID[a.ID] = a
+	}
+	if a := byID[auto.ID]; a.ActorKind != db.ActorKindAutomated || a.ActorUserID != nil || a.ActorName != "" {
+		t.Fatalf("a system row = kind %q actor %v name %q, want automated with no actor", a.ActorKind, a.ActorUserID, a.ActorName)
+	}
+	// A row from before the columns reads as legacy.
+	if _, err := f.m.pg.Exec(`UPDATE activity SET actor_kind='legacy', actor_user_id=NULL, actor_name=NULL WHERE id=$1`, auto.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The API names the person from the users table, in one query.
+	dtos := f.s.activityDTOsWithActors(rows)
+	var pauseDTO, legacyDTO *ActivityDTO
+	for i := range dtos {
+		switch dtos[i].Seq {
+		case acts["pause"][0].ID:
+			pauseDTO = &dtos[i]
+		case auto.ID:
+			legacyDTO = &dtos[i]
+		}
+	}
+	if pauseDTO == nil || pauseDTO.Actor == nil || pauseDTO.Actor.ID != alice.ID || pauseDTO.Actor.Username != alice.Username || pauseDTO.ActorKind != "human" {
+		t.Fatalf("pause in the list = %+v, want alice as a human actor", pauseDTO)
+	}
+	if rows2, _, err := task.Store.ActivityList(nil, 0, 1000); err != nil {
+		t.Fatal(err)
+	} else if dtos := f.s.activityDTOsWithActors(rows2); len(dtos) != len(rows2) {
+		t.Fatalf("ActivityList = %d rows, %d DTOs", len(rows2), len(dtos))
+	}
+	if legacyDTO == nil || legacyDTO.Actor != nil {
+		t.Fatalf("a legacy row in the list = %+v, want no actor", legacyDTO)
+	}
+	legacyRows, _, err := task.Store.ActivityPage(db.ActivitySessionFilter{}, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range legacyRows {
+		if a.ID == auto.ID && a.ActorKind != db.ActorKindLegacy {
+			t.Fatalf("a row from before the columns reads as %q, want legacy", a.ActorKind)
+		}
+	}
+
+	// Delete the account: the row stays human with the name it was written with.
+	if _, err := f.m.pg.Exec(`DELETE FROM users WHERE id=$1`, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err = task.Store.ActivityPage(db.ActivitySessionFilter{}, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range rows {
+		if a.ID == acts["pause"][0].ID {
+			if a.ActorKind != db.ActorKindHuman || a.ActorUserID != nil || a.ActorName != alice.Username {
+				t.Fatalf("after the user is deleted: kind %q actor %v name %q, want human, no id, the name kept", a.ActorKind, a.ActorUserID, a.ActorName)
+			}
+			if d := f.s.activityDTOsWithActors([]db.Activity{a})[0]; d.Actor != nil || d.ActorName != alice.Username {
+				t.Fatalf("DTO after the user is deleted = %+v, want actor null and the name kept", d)
+			}
+		}
+	}
+	if feed, err := f.m.pg.ActivityRecentAll(200); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, a := range feed {
+			if a.ID == acts["start"][0].ID && (a.ActorKind != db.ActorKindHuman || a.ActorUserID == nil || *a.ActorUserID != bob.ID) {
+				t.Fatalf("global feed row = kind %q actor %v, want human bob", a.ActorKind, a.ActorUserID)
+			}
+		}
+	}
+}
+
+// The HTTP edits that were already activity rows (target gate, scope) and the
+// start of a task name the person from the session, not from the body.
+func TestHandlersRecordTheSessionActor(t *testing.T) {
+	f := newAttributionFixture(t)
+	alice, bob := f.user("alice"), f.user("bob")
+	task := f.task("handler actors")
+	call := func(h http.HandlerFunc, method, path string, body any, who *db.User, pathValues map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		r.SetPathValue("id", task.ID)
+		for k, v := range pathValues {
+			r.SetPathValue(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h(rec, asPrincipal(r, principalOfUser(who)))
+		return rec
+	}
+
+	// Scope: alice adds, bob removes. The body cannot name an actor.
+	rec := call(f.s.taskScopeAdd, "POST", "/x", map[string]any{"kind": "root_domain", "value": "attr-scope.example.test", "reason": "test", "actor": "bob", "actor_user_id": bob.ID}, alice, nil)
+	if rec.Code != 200 {
+		t.Fatalf("scope add: %d %s", rec.Code, rec.Body.String())
+	}
+	taskNum, _ := strconv.ParseInt(task.ID, 10, 64)
+	scopes, err := f.m.Assets().ListTaskScope(taskNum)
+	if err != nil || len(scopes) == 0 {
+		t.Fatalf("scope rows after the add: %v, %v", scopes, err)
+	}
+	added := struct{ ID int64 }{ID: scopes[len(scopes)-1].ID}
+	if rec := call(f.s.taskScopeDelete, "DELETE", "/x", nil, bob, map[string]string{"sid": strconv.FormatInt(added.ID, 10)}); rec.Code != 200 {
+		t.Fatalf("scope delete: %d %s", rec.Code, rec.Body.String())
+	}
+	acts := taskActions(t, task)
+	wantHuman(t, "scope add", acts["scope_add"], alice)
+	wantHuman(t, "scope delete", acts["scope_delete"], bob)
+
+	// Target gate: the existing row names the person in its columns.
+	if rec := call(f.s.updateTaskMetadata, "PATCH", "/x", map[string]any{"target_gate": true}, alice, nil); rec.Code != 200 {
+		t.Fatalf("gate on: %d %s", rec.Code, rec.Body.String())
+	}
+	rows, _, err := task.Store.ActivityList(nil, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range rows {
+		if a.Kind == "target_gate_changed" {
+			found = true
+			if a.ActorKind != db.ActorKindHuman || a.ActorUserID == nil || *a.ActorUserID != alice.ID || a.ActorName != alice.Username {
+				t.Errorf("target gate row = kind %q actor %v name %q, want human alice", a.ActorKind, a.ActorUserID, a.ActorName)
+			}
+		}
+	}
+	if !found {
+		t.Error("no target_gate_changed row")
+	}
+
+	// Creating a task records the creation and the start, both as the caller.
+	rec = call(f.s.createTask, "POST", "/api/tasks", map[string]any{"description": "actor on create", "goal": "[targetless] activity actor probe"}, bob, nil)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var created TaskDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.m.DeleteTask(created.ID, DeleteTaskOptions{}) })
+	made, _ := f.m.Task(created.ID)
+	acts = taskActions(t, made)
+	wantHuman(t, "create", acts["create"], bob)
+	wantHuman(t, "start", acts["start"], bob)
+
+	// A response that replaces a task on the client keeps who created it.
+	if rec := call(f.s.updateTaskMetadata, "PATCH", "/x", map[string]any{"pinned": true}, bob, map[string]string{"id": created.ID}); rec.Code != 200 {
+		t.Fatalf("pin: %d %s", rec.Code, rec.Body.String())
+	} else {
+		var dto TaskDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil || dto.CreatedBy == nil || dto.CreatedBy.ID != bob.ID || dto.CreatedVia != "user" {
+			t.Fatalf("metadata response created_by = %+v via %q (%v), want bob via user", dto.CreatedBy, dto.CreatedVia, err)
+		}
+	}
+}

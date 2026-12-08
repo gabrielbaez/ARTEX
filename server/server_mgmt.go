@@ -252,6 +252,11 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	if !s.requireTaskDeleter(w, r, creator) {
 		return
 	}
+	// On the task's own history: it is gone with the task when the delete succeeds,
+	// and stays to show who asked when the delete is refused (running agents).
+	if task, ok := s.m.Task(id); ok {
+		s.recordAction(task, s.humanActor(r), "delete_requested", "Task deletion requested", nil)
+	}
 	var opts DeleteTaskOptions
 	if err := decode(w, r, &opts); err != nil && err != io.EOF {
 		writeErr(w, 400, "invalid JSON: "+err.Error())

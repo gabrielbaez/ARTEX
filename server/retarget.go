@@ -60,11 +60,11 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 	}
 	s.seed(t, newBaseURL)
 	if s.engine != nil {
-		s.engine.emitActivity(t, db.Activity{
+		s.engine.emitActivity(t, actedBy(db.Activity{
 			Worker:  "system",
 			Kind:    "text",
 			Summary: fmt.Sprintf("Task retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount),
-		})
+		}, actorFromContext(ctx)))
 	}
 	t.Notify()
 	log.Printf("[retarget] task %s retargeted %s -> %s (stale_intents=%d)", taskID, res.OldHost, res.NewHost, staleCount)
@@ -105,7 +105,7 @@ func (s *Server) retargetTaskHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 	}
-	res, staleCount, err := s.RetargetTask(r.Context(), id, oldHost, newBaseURL)
+	res, staleCount, err := s.RetargetTask(withActorContext(r.Context(), s.humanActor(r)), id, oldHost, newBaseURL)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

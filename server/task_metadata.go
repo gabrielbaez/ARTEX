@@ -65,6 +65,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate}
 	if patch.TargetGate != nil {
 		patch.ChangedBy = s.approver(r)
+		if by := s.humanActor(r); by.userIDPtr() != nil {
+			patch.ActorUserID, patch.ActorName = by.userIDPtr(), actorName(by)
+		}
 		patch.ClientIP = clientIP(r, s.trustedProxies)
 	}
 	task, err := s.m.UpdateTaskMetadata(taskID, patch)
@@ -76,5 +79,5 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))
+	writeJSON(w, http.StatusOK, s.fullTaskDTO(task))
 }

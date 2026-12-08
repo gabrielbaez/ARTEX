@@ -138,7 +138,21 @@ type Activity struct {
 	// MainSeg is the main-agent conversation segment (nil for non-mainagent rows;
 	// nil/0 == the original session). Lets the UI route a mainagent row to its segment.
 	MainSeg *int `json:"main_seg,omitempty"`
+	// Who did it (migration 9006). ActorKind is ActorKindHuman (ActorUserID and
+	// ActorName say who; the id is nil once the user is deleted, the name stays),
+	// ActorKindAutomated, or ActorKindLegacy for a row from before the columns.
+	// A writer that names no actor writes an automated row.
+	ActorUserID *int64 `json:"actor_user_id,omitempty"`
+	ActorName   string `json:"actor_name,omitempty"`
+	ActorKind   string `json:"actor_kind,omitempty"`
 }
+
+// Values of activity.actor_kind.
+const (
+	ActorKindHuman     = "human"
+	ActorKindAutomated = "automated"
+	ActorKindLegacy    = "legacy"
+)
 
 // TokenUsage is a per-worker token aggregate (TokenStatsByWorker).
 type TokenUsage struct {
@@ -1536,11 +1550,20 @@ func (s *ExplorationStore) appendActivity(q queryRower, a Activity) (int64, erro
 	}
 	var id int64
 	err := q.QueryRow(`
-INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
-VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
+INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg, actor_user_id, actor_name, actor_kind)
+VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),$18)
 RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
-		metadata, a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
+		metadata, a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg, a.ActorUserID, utf8Clean(a.ActorName), actorKindOf(a)).Scan(&id)
 	return id, err
+}
+
+// actorKindOf is the actor_kind to write: a named person makes it human, anything else is
+// automated. A caller cannot write "legacy": that is only what old rows are.
+func actorKindOf(a Activity) string {
+	if a.ActorUserID != nil || a.ActorKind == ActorKindHuman {
+		return ActorKindHuman
+	}
+	return ActorKindAutomated
 }
 
 // ExplorationDiag probes, at the moment of an activity FK violation (23503), why the
@@ -1835,7 +1858,7 @@ func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int)
 	}
 	var rows *sql.Rows
 	var err error
-	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
+	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg, actor_user_id, COALESCE(actor_name,''), actor_kind`
 	if nodeID != nil {
 		rows, err = s.db.Query(`SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, s.expID, *nodeID, sinceID, limit)
@@ -1852,7 +1875,7 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, 
 	for rows.Next() {
 		var a Activity
 		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
+			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg, &a.ActorUserID, &a.ActorName, &a.ActorKind); err != nil {
 			return nil, sinceID, err
 		}
 		if a.ID > cursor {
@@ -1871,7 +1894,7 @@ func (d *DB) ActivityRecentAll(limit int) ([]Activity, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 30
 	}
-	rows, err := d.Query(`SELECT a.id, t.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''), a.metadata, a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens, a.main_seg
+	rows, err := d.Query(`SELECT a.id, t.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''), a.metadata, a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens, a.main_seg, a.actor_user_id, COALESCE(a.actor_name,''), a.actor_kind
 FROM activity a JOIN tasks t ON t.exploration_id = a.exploration_id AND t.deleted_at IS NULL
 ORDER BY a.id DESC LIMIT $1`, limit)
 	if err != nil {
@@ -1882,7 +1905,7 @@ ORDER BY a.id DESC LIMIT $1`, limit)
 	for rows.Next() {
 		var a Activity
 		if err := rows.Scan(&a.ID, &a.TaskID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
+			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg, &a.ActorUserID, &a.ActorName, &a.ActorKind); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -2283,7 +2306,7 @@ func (s *ExplorationStore) ActivityPage(f ActivitySessionFilter, before int64, l
 	if limit <= 0 {
 		limit = 200
 	}
-	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
+	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg, actor_user_id, COALESCE(actor_name,''), actor_kind`
 	args := []any{s.expID}
 	cond, cargs := f.cond(len(args) + 1)
 	args = append(args, cargs...)
@@ -2303,7 +2326,7 @@ ORDER BY id DESC LIMIT $%d`, cond, beforeArg, beforeArg, limitArg)
 	for rows.Next() {
 		var a Activity
 		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
+			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg, &a.ActorUserID, &a.ActorName, &a.ActorKind); err != nil {
 			return nil, false, err
 		}
 		desc = append(desc, a)

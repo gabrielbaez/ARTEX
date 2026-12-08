@@ -147,6 +147,7 @@ func (s *Server) applyTaskControlFor(t *Task, action string, pauseCause error, b
 		// after the persistent pause commits, so a failed control request is fully
 		// compensated and does not lose an otherwise valid conversation turn.
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		s.recordAction(t, by, "pause", "Task paused", nil)
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
@@ -192,6 +193,7 @@ func (s *Server) applyTaskControlFor(t *Task, action string, pauseCause error, b
 			s.engine.Resume(t)
 		}
 		s.engine.ResumePlanning(t)
+		s.recordAction(t, by, "resume_planning", "Planning resumed", nil)
 		out.Queued = lifecycle.Queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:
