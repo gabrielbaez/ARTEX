@@ -535,7 +535,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		setRetryAfter(w, wait)
 		s.oidcDeny(w, ssoErrRateLimited, "rate limited")
 		return
 	}
@@ -612,9 +612,15 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	idle := max(time.Duration(p.IdleTTLSeconds)*time.Second, oidcMinIdle)
-	session, err := s.issueSession(r, version, user, time.Duration(p.SessionTTLSeconds)*time.Second, idle)
+	// The provider was checked at the top; issueSessionUnder checks it again,
+	// in the transaction that creates the session row.
+	session, err := s.issueSessionUnder(r, version, user, time.Duration(p.SessionTTLSeconds)*time.Second, idle, p)
 	if errors.Is(err, errAccountDisabled) {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
+		return
+	}
+	if errors.Is(err, errProviderChanged) {
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the provider changed during the sign-in")
 		return
 	}
 	if err != nil {
@@ -704,8 +710,7 @@ func (s *Server) oidcExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		secs := setRetryAfter(w, wait)
 		writeErr(w, 429, "Too many sign-in attempts, try again in "+strconv.Itoa(secs)+" seconds")
 		return
 	}

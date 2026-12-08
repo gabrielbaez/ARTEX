@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -65,7 +64,7 @@ func (s *Server) adminIdentityTestLogin(w http.ResponseWriter, r *http.Request) 
 	if pg == nil {
 		return
 	}
-	p, ok := s.requestAdmin(w, r)
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
 		return
 	}
@@ -144,7 +143,7 @@ func (s *Server) oidcTestCallback(w http.ResponseWriter, r *http.Request) {
 	pg := s.m.pg
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		setRetryAfter(w, wait)
 		oidcDenied("test sign-in: rate limited")
 		redirectTo(w, oidcTestPage+testErrRateLimited)
 		return
@@ -157,7 +156,9 @@ func (s *Server) oidcTestCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := r.Cookie(tx.cookie)
 	if err != nil || subtle.ConstantTimeCompare(tx.binding[:], bindingHash(c.Value)) != 1 {
-		s.oidcFail(w, tx.cookie, ssoErrState, "the browser is not the one that started the sign-in")
+		// A test sign-in ends on the identity page and writes no sign-in audit
+		// row: this was never a sign-in.
+		s.oidcTestEnd(w, r, tx, tx.revision, testErrState, nil)
 		return
 	}
 	draft, err := pg.GetDraftProvider()

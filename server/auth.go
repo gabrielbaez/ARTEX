@@ -682,6 +682,17 @@ func newSessionID() (string, error) {
 // password sessions pass jwtTTL and 0, single sign-on sessions take both from
 // the identity provider.
 func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, idle time.Duration) (string, error) {
+	return s.issueSessionUnder(r, version, u, ttl, idle, nil)
+}
+
+// errProviderChanged: the active identity provider was replaced or recovered
+// between the check of a single sign-on callback and the session row.
+var errProviderChanged = errors.New("the identity provider changed during the sign-in")
+
+// issueSessionUnder is issueSession; with p (single sign-on) the session row is
+// created only while p is still the active provider at the same revision, in
+// one transaction with the check (db.CreateSessionUnderProvider).
+func (s *Server) issueSessionUnder(r *http.Request, version int64, u *db.User, ttl, idle time.Duration, p *db.IdentityProvider) (string, error) {
 	store := s.sessionStore()
 	if store == nil {
 		return "", errNoSessionStore
@@ -698,11 +709,20 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, i
 	}
 	// NumericDate keeps whole seconds; the row gets the same instant.
 	exp := time.Now().Add(ttl).Truncate(time.Second)
-	if _, err := store.CreateSession(jti, u.ID, exp, sessionUserAgent(r), clientIP(r, s.trustedProxies)); err != nil {
+	ua, ip := sessionUserAgent(r), clientIP(r, s.trustedProxies)
+	if p != nil {
+		_, err = s.m.pg.CreateSessionUnderProvider(p.ID, p.Revision, jti, u.ID, exp, ua, ip)
+	} else {
+		_, err = store.CreateSession(jti, u.ID, exp, ua, ip)
+	}
+	if err != nil {
 		// db.ErrUserDisabled covers a missing user too; the user was read
 		// just above, so here it means disabled (or deleted) since then.
 		if errors.Is(err, db.ErrUserDisabled) {
 			return "", errAccountDisabled
+		}
+		if errors.Is(err, db.ErrProviderChanged) {
+			return "", errProviderChanged
 		}
 		return "", err
 	}
@@ -714,6 +734,14 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, i
 }
 
 var errAccountDisabled = errors.New("account is disabled")
+
+// setRetryAfter sets Retry-After to wait rounded up to whole seconds and
+// returns those seconds.
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) int {
+	secs := int((wait + time.Second - 1) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	return secs
+}
 
 // issueSessionFailed answers a failed issueSession: 403 for a disabled
 // account, 503 for anything else.
@@ -1185,8 +1213,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		secs := setRetryAfter(w, wait)
 		writeErr(w, 429, fmt.Sprintf("Too many password change attempts, try again in %d seconds", secs))
 		return
 	}
@@ -1397,8 +1424,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		secs := setRetryAfter(w, wait)
 		s.auditLimited(r, db.AuditEvent{Event: auditEventLogin, Outcome: db.AuditFailure, Reason: auditReasonRateLimited})
 		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
 		return
