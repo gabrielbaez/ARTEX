@@ -57,6 +57,22 @@ func TestScrubSecretEnvClearsBedrockGatewayCredentials(t *testing.T) {
 	}
 }
 
+// The sandbox runner token authenticates the server to the runner. main reads it
+// before New, so no later reader needs it, and an agent shell must not inherit it.
+func TestScrubSecretEnvClearsRunnerToken(t *testing.T) {
+	for _, k := range secretEnv {
+		t.Setenv(k, os.Getenv(k))
+	}
+	// Set independently of secretEnv so the test catches a missing entry.
+	t.Setenv("ARTEX_RUNNER_TOKEN", "synthetic-runner-token")
+
+	ScrubSecretEnv()
+
+	if _, ok := os.LookupEnv("ARTEX_RUNNER_TOKEN"); ok {
+		t.Error("ARTEX_RUNNER_TOKEN is still set after ScrubSecretEnv")
+	}
+}
+
 // New must apply the options it receives. An earlier version accepted
 // ...Option and never called them, so the binary kept the secrets in the
 // environment while the unit test above still passed.
