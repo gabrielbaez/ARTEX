@@ -249,6 +249,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			OnUnavailable: s.pauseTaskForSandboxFailure,
 		})
 	}
+	s.migrateAuthPassword()
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
@@ -835,12 +836,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth)
+	// Auth routes. Status, init and login are public (the sign-in flow runs
+	// before a session exists); the rest need one, and requireAuth checks it.
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
-	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
-	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/auth/me", perm.Authenticated, s.authMe)
+	s.handle(mux, "POST /api/auth/change-password", perm.Authenticated, s.authChangePassword)
+	s.handle(mux, "POST /api/auth/logout", perm.Authenticated, s.authLogout)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1185,11 +1188,13 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	securedAPI := s.cors(s.requireAuth(s.requirePerm(mux)))
+	securedAPI := s.cors(s.requireAuth(mux, s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Posture is a live security snapshot. Set no-store before auth so counts
-		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" {
+		// Posture is a live security snapshot, and everything under /api/auth/
+		// is about one session or one user (a token, who is signed in, whether a
+		// password is set). Set no-store before auth so those responses, 401 and
+		// 503 included, cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" || strings.HasPrefix(r.URL.Path, "/api/auth/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)
@@ -1398,12 +1403,37 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	// resume the engine for the opened task (idempotent — no-op if already running).
-	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
+	if t, ok := s.m.Task(req.ID); ok {
+		s.resumeSelectedTask(t)
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
+}
+
+// resumeSelectedTask resumes the engine for the opened task. Selecting a task is
+// a view action: queued (the concurrency cap holds, reconcile fills freed slots),
+// paused and terminal tasks are only viewed, never started or revived. The checks
+// run under concMu like every other admission, so a concurrent delete, pause or
+// queueing cannot interleave. A task reaching Run here was admitted earlier;
+// selection only restarts its loops (a start refused earlier, e.g. sandbox runner
+// down). An already started task only gets a planner nudge: Run would probe the
+// sandbox runner on every click, and a failed probe pauses a running task.
+// A first start may probe the runner for up to 5 s while concMu is held, as
+// startAdmittedTask does, so a slow runner briefly delays other admissions.
+func (s *Server) resumeSelectedTask(t *Task) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	if current, ok := s.m.Task(t.ID); !ok || current != t || !s.engine.beginTaskOperation(t.ID) {
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	if lifecycle := t.lifecycleSnapshot(); lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
+		return
+	}
+	if s.engine.Started(t.ID) {
+		t.Notify()
+		return
+	}
+	s.engine.Run(s.ctx, t)
 }
 
 // control pauses/resumes a task's autonomous execution (planner + workers);
@@ -2011,6 +2041,18 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	// Task credentials (#3): validate every entry up front so bad input is a 400;
+	// they are then saved in the same transaction as the task, so no failure
+	// can leave a task without its credentials.
+	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
+	for _, c := range req.Credentials {
+		in := db.TaskCredentialInput{Domain: c.Domain, Username: c.Username, Password: c.Password, Source: "user", Note: c.Note}
+		if err := in.Validate(); err != nil {
+			writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
+			return
+		}
+		credentials = append(credentials, in)
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2021,6 +2063,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
+		Credentials:     credentials,
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
 	})
@@ -2033,24 +2076,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
+		if errors.Is(err, db.ErrTaskCredentialSave) {
+			log.Printf("[task] create task: %v", err)
+			writeErr(w, 500, db.ErrTaskCredentialSave.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
-	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)

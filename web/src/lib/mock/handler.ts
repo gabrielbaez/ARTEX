@@ -1094,6 +1094,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/status") return { initialized: true };
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
+  if (path === "/auth/me")
+    return { id: 1, username: "ARTEX", display_name: "ARTEX", email: null, source: "local", is_break_glass: true };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/server/perm"
 )
@@ -23,8 +24,6 @@ var wantPublicRoutes = []string{
 	"GET /api/auth/status",
 	"POST /api/auth/init",
 	"POST /api/auth/login",
-	"POST /api/auth/change-password",
-	"POST /api/auth/logout",
 	"GET /api/health",
 	"GET /api/ready",
 }
@@ -56,7 +55,7 @@ func TestEveryRouteHasPermission(t *testing.T) {
 
 	// requireAuth without a token: a route is served only if it is public.
 	wildcard := regexp.MustCompile(`\{[^}]*\}`)
-	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	h := s.requireAuth(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	for pattern, p := range mux.perms {
 		method, path, ok := strings.Cut(pattern, " ")
 		if !ok {
@@ -153,11 +152,11 @@ func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
 
 // A route added to the mux without a permission is denied with 403, even
 // with a valid session, and an authenticated route needs a session even when
-// its path falls under the /api/auth/ prefix that requireAuth exempts.
+// its path falls under /api/auth/, which no longer exempts anything by prefix.
 // Unknown paths and methods behave as before. The routes go through
 // handlerFor, the same chain Handler builds.
 func TestUntaggedRouteIsForbidden(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +189,8 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		{"GET", "/api/auth/open", false, 204},
 		{"GET", "/api/untagged/1", true, 403},
 		{"GET", "/api/untagged/1", false, 401},
-		{"GET", "/api/auth/untagged", false, 403},
+		{"GET", "/api/auth/untagged", false, 401}, // under /api/auth/ but not a public route: no longer exempt
+		{"GET", "/api/auth/untagged", true, 403},
 		{"GET", "/api/missing", true, 404},
 		{"POST", "/api/tagged", true, 405},
 		{"GET", "/api//tagged", true, 307}, // the mux's own path clean-up redirect, as before
@@ -207,8 +207,8 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		}
 	}
 
-	// "GET /api/{kind}/items/list" matches /api/auth/items/list, which requireAuth
-	// exempts by prefix. The recorded permission still requires a session.
+	// "GET /api/{kind}/items/list" matches /api/auth/items/list, which is not a
+	// public route; its recorded permission requires a session.
 	for _, tc := range []struct {
 		bearer bool
 		want   int
@@ -233,4 +233,58 @@ func TestHandleWithoutPermissionPanics(t *testing.T) {
 		}
 	}()
 	(&Server{}).handle(newAPIMux(), "GET /api/x", 0, func(http.ResponseWriter, *http.Request) {})
+}
+
+// requireAuth lets a request through without a session only when the mux
+// serves it with a route registered perm.Public. Every route under
+// /api/auth/ in the real table is checked, and so are paths there that no
+// route serves: before, the prefix alone exempted them.
+func TestAuthPrefixIsNotExempt(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions(),
+		m: &Manager{}, loginLimit: newLoginLimiter(time.Now)}
+	mux := s.apiRoutes()
+	h := s.handlerFor(mux)
+	checked := 0
+	for pattern, p := range mux.perms {
+		method, path, _ := strings.Cut(pattern, " ")
+		if !strings.HasPrefix(path, "/api/auth/") {
+			continue
+		}
+		checked++
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		if got := rec.Code == 401; got != (p == perm.Authenticated) {
+			t.Errorf("%s without a session: status %d, but the permission is %v", pattern, rec.Code, p)
+		}
+	}
+	if checked < 6 {
+		t.Fatalf("only %d auth routes found", checked)
+	}
+	// No route serves these: without a token 401, with one the mux's 404.
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/auth/nothing", "/api/auth/me/extra", "/api/auth/"} {
+		for _, bearer := range []bool{false, true} {
+			r := httptest.NewRequest("GET", path, nil)
+			want := 401
+			if bearer {
+				r.Header.Set("Authorization", "Bearer "+tok)
+				want = 404
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != want {
+				t.Errorf("GET %s bearer=%v: status %d, want %d", path, bearer, rec.Code, want)
+			}
+		}
+	}
+	// A nil mux has no public routes.
+	rec := httptest.NewRecorder()
+	s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })).
+		ServeHTTP(rec, httptest.NewRequest("GET", "/api/health", nil))
+	if rec.Code != 401 {
+		t.Errorf("nil mux, /api/health without a session: status %d, want 401", rec.Code)
+	}
 }

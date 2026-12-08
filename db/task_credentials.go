@@ -1,9 +1,11 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // TaskCredential is a per-task test account (#3): either declared by the user at
@@ -38,6 +40,15 @@ type TaskCredentialInput struct {
 
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
 
+// ErrTaskCredentialSave wraps a storage failure while saving credentials, so a
+// caller can log it without handing the database error to a client.
+var ErrTaskCredentialSave = errors.New("save task credentials failed")
+
+// maxTaskCredentialKeyLen bounds domain and username (bytes): both sit in the
+// unique (task_id, domain, username) btree index, whose entries PostgreSQL caps
+// at about 2.7 kB.
+const maxTaskCredentialKeyLen = 1024
+
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)
@@ -52,13 +63,39 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	if in.Password == "" && in.Source == "agent" {
 		return in, errors.New("agent-recorded credentials need the password that was set")
 	}
+	// PostgreSQL text cannot hold NUL bytes or invalid UTF-8.
+	for _, v := range []string{in.Domain, in.Username, in.Password, in.Note} {
+		if strings.ContainsRune(v, 0) || !utf8.ValidString(v) {
+			return in, errors.New("credential fields must be valid text without NUL bytes")
+		}
+	}
+	if len(in.Domain) > maxTaskCredentialKeyLen || len(in.Username) > maxTaskCredentialKeyLen {
+		return in, errors.New("credential domain or username is too long")
+	}
 	return in, nil
+}
+
+// Validate reports whether the input would be accepted by UpsertTaskCredential,
+// so a caller can reject bad input before it persists anything else.
+func (in TaskCredentialInput) Validate() error {
+	_, err := in.normalize()
+	return err
 }
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
+	return upsertTaskCredential(d.DB, taskID, in)
+}
+
+// rowQuerier is the QueryRow method shared by *sql.DB and *sql.Tx, so a
+// credential can be saved inside the transaction that creates its task.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func upsertTaskCredential(q rowQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
 		return TaskCredential{}, err
@@ -68,7 +105,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		return TaskCredential{}, err
 	}
 	var c TaskCredential
-	err = d.QueryRow(`
+	err = q.QueryRow(`
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE

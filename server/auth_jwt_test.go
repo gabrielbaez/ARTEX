@@ -33,7 +33,7 @@ func signTestJWT(t *testing.T, method jwt.SigningMethod, key any, c sessionClaim
 // New tokens carry iss, aud and jti and are accepted; none is issued without a jti.
 func TestSignJWTSetsIssuerAndAudience(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	tok, err := signSessionJWT(key, 3, "sid-1", time.Now().Add(time.Hour))
+	tok, err := signSessionJWT(key, 3, 42, "sid-1", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,11 +44,17 @@ func TestSignJWTSetsIssuerAndAudience(t *testing.T) {
 	if claims.Issuer != jwtIssuer || !slices.Equal(claims.Audience, jwt.ClaimStrings{jwtAudience}) || claims.ID != "sid-1" {
 		t.Errorf("iss=%q aud=%v jti=%q, want %q, [%q] and sid-1", claims.Issuer, claims.Audience, claims.ID, jwtIssuer, jwtAudience)
 	}
-	if _, err := signSessionJWT(key, 3, "", time.Now().Add(time.Hour)); err == nil {
+	if claims.Subject != "42" {
+		t.Errorf("sub=%q, want the user id 42", claims.Subject)
+	}
+	if _, err := signSessionJWT(key, 3, 42, "", time.Now().Add(time.Hour)); err == nil {
 		t.Error("a token without a jti was issued")
 	}
-	if !verifyJWT(tok, key, 3) || jwtSubject(tok, key) != "ARTEX" {
-		t.Error("new token not accepted by verifyJWT or jwtSubject")
+	if _, err := signSessionJWT(key, 3, 0, "sid-1", time.Now().Add(time.Hour)); err == nil {
+		t.Error("a token without a user was issued")
+	}
+	if !verifyJWT(tok, key, 3) {
+		t.Error("new token not accepted by verifyJWT")
 	}
 }
 
@@ -76,8 +82,8 @@ func TestVerifyJWTClaimsAndAlgorithm(t *testing.T) {
 		if got := verifyJWT(tc.tok, key, 0); got != tc.accept {
 			t.Errorf("%s: verifyJWT=%v, want %v", tc.name, got, tc.accept)
 		}
-		if got := jwtSubject(tc.tok, key) == "ARTEX"; got != tc.accept {
-			t.Errorf("%s: jwtSubject accepted=%v, want %v", tc.name, got, tc.accept)
+		if claims, ok := parseSessionJWT(tc.tok, key); ok != tc.accept || (ok && claims.Subject != "ARTEX") {
+			t.Errorf("%s: parseSessionJWT accepted=%v, want %v", tc.name, ok, tc.accept)
 		}
 	}
 }

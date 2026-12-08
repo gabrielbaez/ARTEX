@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const changePasswordOK = "correct-horse-1"
@@ -78,13 +77,7 @@ func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(r
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
-	hash, err := bcrypt.GenerateFromPassword([]byte(changePasswordOK), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.pg.SetSetting(s.passwordHashKey(), string(hash)); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(setARTEXPassword(t, m.pg, testHash(t, changePasswordOK)))
 	s.applyPasswordVersion(0)
 	tok, err := signJWTVersion(s.jwtKey, 0)
 	if err != nil {

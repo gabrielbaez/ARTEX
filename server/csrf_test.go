@@ -33,13 +33,13 @@ func csrfRequest(method, path, body string, headers map[string]string) *http.Req
 // is put there by the caller and is the only session. requireAuth is
 // exercised directly, without a database.
 func TestCookieIsNeverASession(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reached := false
-	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = true
 		w.WriteHeader(204)
 	}))
@@ -88,7 +88,7 @@ func TestCookieIsNeverASession(t *testing.T) {
 
 // The same rule through the real mux: a foreign page must not be able to add
 // an MCP server (POST /api/mcp) or change the admin password
-// (POST /api/auth/change-password, which validates the session itself) with
+// (POST /api/auth/change-password, which needs a session) with
 // the operator's cookie. Setup and login need no session and keep working.
 // Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
 func TestCookieCSRFThroughRealMux(t *testing.T) {
@@ -104,6 +104,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, td, td, td)
 	defer stopTestServer(t, s, cancel)
+	defer setARTEXPassword(t, m.pg, "")() // after New: it may have moved a setting's password onto ARTEX
 
 	stamp := time.Now().UnixNano()
 	s.authHashKey = fmt.Sprintf("test.password_hash.%d", stamp)
@@ -170,9 +171,8 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 			t.Errorf("%s: status=%d MCP server stored=%v, want %d (body %s)", tc.name, rec.Code, stored, tc.want, strings.TrimSpace(rec.Body.String()))
 		}
 	}
-
-	// change-password is under /api/auth/*, which requireAuth exempts; the
-	// handler validates the session itself. A cross-origin form post that
+	// change-password needs a session (perm.Authenticated), and requireAuth
+	// reads the session from the bearer token only. A cross-origin form post that
 	// carries only the cookie (and knows the old password) must not rotate it.
 	change := `{"old_password":"correct-horse-1","new_password":"attacker-chosen-9"}`
 	for _, headers := range []map[string]string{
