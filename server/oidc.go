@@ -544,6 +544,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	tx, ok := s.oidc.takeTx(q.Get("state"), now)
 	if !ok {
+		// The limiter counted this, but no attempt of ours is behind it: the
+		// audit row is throttled like any other that a client can repeat.
+		counted = false
 		s.oidcDeny(w, ssoErrState, "unknown, expired or replayed state")
 		return
 	}

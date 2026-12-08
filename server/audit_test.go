@@ -767,3 +767,25 @@ AND EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=users.id AND b.role='a
 		t.Errorf("the last admin after the refusal = %+v, %v", u, err)
 	}
 }
+
+// A callback with an unknown, expired or replayed state is counted by the login
+// limiter before the state is looked at, but no attempt is behind it: its audit
+// row goes through the shared throttle, so addresses from as many /64s as a
+// client likes write no more than the global cap.
+func TestOIDCCallbackUnknownStateAuditIsBounded(t *testing.T) {
+	e := newSSOEnv(t, true)
+	mark := auditMark(t, e.s.m.pg)
+	for i := range 2 * auditGlobalPerMinute {
+		w := e.do("GET", "/api/auth/oidc/callback?code=x&state=nope", "", fmt.Sprintf("[2001:db8:%x::1]", i+1), nil)
+		wantSSOError(t, w, "state")
+	}
+	n := 0
+	for _, ev := range auditSince(t, e.s.m.pg, mark) {
+		if ev.Event == auditEventOIDCLogin && ev.Reason == "state" {
+			n++
+		}
+	}
+	if n == 0 || n > auditGlobalPerMinute {
+		t.Errorf("%d unknown-state rows from %d addresses, want between 1 and %d", n, 2*auditGlobalPerMinute, auditGlobalPerMinute)
+	}
+}
