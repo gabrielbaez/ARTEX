@@ -96,20 +96,17 @@ func (d *DB) HasActiveProvider() (bool, error) {
 	return active, err
 }
 
-// GetActiveProvider returns the active identity provider with its client
-// secret opened, or nil when there is none.
-func (d *DB) GetActiveProvider() (*IdentityProvider, error) {
+const providerCols = `id, state, issuer, client_id, client_secret, redirect_url, scopes, groups_claim,
+admin_group, operator_group, approver_group, session_ttl_seconds, idle_ttl_seconds, revision,
+tested_revision, tested_by_user_id, created_at, updated_at`
+
+// scanProvider reads one identity_providers row (providerCols) and opens its
+// client secret.
+func scanProvider(row interface{ Scan(...any) error }) (*IdentityProvider, error) {
 	var p IdentityProvider
-	err := d.QueryRow(`SELECT id, state, issuer, client_id, client_secret, redirect_url, scopes, groups_claim,
-	admin_group, operator_group, approver_group, session_ttl_seconds, idle_ttl_seconds, revision,
-	tested_revision, tested_by_user_id, created_at, updated_at
-FROM identity_providers WHERE state = 'active'`).Scan(
-		&p.ID, &p.State, &p.Issuer, &p.ClientID, &p.ClientSecret, &p.RedirectURL, &p.Scopes, &p.GroupsClaim,
+	err := row.Scan(&p.ID, &p.State, &p.Issuer, &p.ClientID, &p.ClientSecret, &p.RedirectURL, &p.Scopes, &p.GroupsClaim,
 		&p.AdminGroup, &p.OperatorGroup, &p.ApproverGroup, &p.SessionTTLSeconds, &p.IdleTTLSeconds, &p.Revision,
 		&p.TestedRevision, &p.TestedByUserID, &p.CreatedAt, &p.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +114,22 @@ FROM identity_providers WHERE state = 'active'`).Scan(
 		return nil, fmt.Errorf("identity provider %s: %w", p.ID, err)
 	}
 	return &p, nil
+}
+
+// getProvider returns the provider in state with its client secret opened, or
+// nil when there is none.
+func (d *DB) getProvider(state string) (*IdentityProvider, error) {
+	p, err := scanProvider(d.QueryRow(`SELECT `+providerCols+` FROM identity_providers WHERE state = $1`, state))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return p, err
+}
+
+// GetActiveProvider returns the active identity provider with its client
+// secret opened, or nil when there is none.
+func (d *DB) GetActiveProvider() (*IdentityProvider, error) {
+	return d.getProvider(ProviderActive)
 }
 
 // RoleBinding is one row of role_bindings. A nil CompanyID is a global role.
