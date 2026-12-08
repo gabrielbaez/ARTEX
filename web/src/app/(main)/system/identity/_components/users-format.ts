@@ -1,32 +1,9 @@
-import { intlLocale, t } from "@/i18n";
+import { t } from "@/i18n";
 import type { AdminUser } from "@/lib/types";
 
-// Text and formats of the Users tab, here so a test can check them.
-
-const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ["year", 365 * 86400],
-  ["month", 30 * 86400],
-  ["week", 7 * 86400],
-  ["day", 86400],
-  ["hour", 3600],
-  ["minute", 60],
-];
-
-/** "3 hours ago", "yesterday", "now" in the UI language; "" for no value or one that is not a date. */
-export function relativeTime(value: string | null, now = Date.now()): string {
-  const diff = value ? Math.round((new Date(value).getTime() - now) / 1000) : Number.NaN;
-  if (Number.isNaN(diff)) return "";
-  const rtf = new Intl.RelativeTimeFormat(intlLocale, { numeric: "auto" });
-  for (const [unit, seconds] of UNITS) {
-    if (Math.abs(diff) >= seconds) return rtf.format(Math.round(diff / seconds), unit);
-  }
-  return rtf.format(0, "second");
-}
-
-/** The exact local time, for a tooltip. */
-export function exactTime(value: string): string {
-  return new Date(value).toLocaleString(intlLocale, { dateStyle: "medium", timeStyle: "medium" });
-}
+// Text of the Users tab, here so a test can check it. The time formats live in time-format.ts, shared with the Audit
+// tab; they are re-exported so the Users tab and its test keep one import.
+export { exactTime, relativeTime } from "./time-format";
 
 /** What to call a user: the display name, else the username. */
 export function userName(u: Pick<AdminUser, "display_name" | "username">): string {

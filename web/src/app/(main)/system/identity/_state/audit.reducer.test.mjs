@@ -1,11 +1,5 @@
-import {
-  AUDIT_EVENTS,
-  AUDIT_REASONS,
-  detailRows,
-  eventLabel,
-  reasonLabel,
-  utcTime,
-} from "../_components/audit-format.ts";
+import { AUDIT_EVENTS, AUDIT_REASONS, detailRows, eventLabel, reasonLabel } from "../_components/audit-format.ts";
+import { utcTime } from "../_components/time-format.ts";
 import { ALL_EVENTS, auditReducer, initAuditState } from "./audit.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -80,14 +74,29 @@ test("every event the server writes is in the filter and has a label of its own"
 
 test("every reason code the server writes has a label of its own", () => {
   assert.deepEqual([...AUDIT_REASONS], SERVER_REASONS);
-  for (const r of SERVER_REASONS) assert.notEqual(reasonLabel(r), r, `${r} has no label`);
-  assert.notEqual(reasonLabel("self"), reasonLabel("last_admin"));
+  for (const event of SERVER_EVENTS) {
+    for (const r of SERVER_REASONS) assert.notEqual(reasonLabel(event, r), r, `${event}: ${r} has no label`);
+  }
+  assert.notEqual(reasonLabel("user.disabled", "self"), reasonLabel("user.disabled", "last_admin"));
+});
+
+test("groups and session mean something else in a test sign-in than in a real one", () => {
+  const real = reasonLabel("auth.oidc_login", "groups");
+  const test_ = reasonLabel("identity.test_login", "groups");
+  assert.notEqual(real, test_);
+  assert.match(real, /grants no role/);
+  assert.match(test_, /not a list of names/);
+  assert.match(reasonLabel("identity.test_login", "session"), /no longer has an admin session/);
+  // A code with one meaning reads the same under every event.
+  assert.equal(reasonLabel("auth.oidc_login", "token"), reasonLabel("identity.test_login", "token"));
+  assert.equal(reasonLabel("auth.oidc_login", "disabled"), reasonLabel("auth.login", "disabled"));
 });
 
 test("a name or code this page does not know is shown as the server wrote it", () => {
   assert.equal(eventLabel("billing.refunded"), "billing.refunded");
-  assert.equal(reasonLabel("new_reason"), "new_reason");
-  assert.equal(reasonLabel(""), "");
+  assert.equal(reasonLabel("auth.login", "new_reason"), "new_reason");
+  assert.equal(reasonLabel("identity.test_login", "new_reason"), "new_reason");
+  assert.equal(reasonLabel("auth.login", ""), "");
 });
 
 test("detail is text: values keep their markup characters and nothing is parsed", () => {

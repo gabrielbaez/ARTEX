@@ -1377,27 +1377,36 @@ const MOCK_AUDIT_TEMPLATES: Partial<IdentityAuditEvent>[] = [
     detail: { was_active: true, created_user: false },
   },
 ];
-const MOCK_AUDIT_BASE = Date.now();
-const mockAuditEvents: IdentityAuditEvent[] = Array.from({ length: 120 }, (_, i) => ({
-  id: 120 - i,
-  at: new Date(MOCK_AUDIT_BASE - i * 7 * 60_000).toISOString(),
-  outcome: "success",
-  actor_user_id: null,
-  actor_username: "",
-  subject_user_id: null,
-  subject_username: "",
-  client_ip: "",
-  reason: "",
-  detail: {},
-  event: "",
-  ...MOCK_AUDIT_TEMPLATES[i % MOCK_AUDIT_TEMPLATES.length],
-}));
+let mockAuditCache: IdentityAuditEvent[] | null = null;
+
+// Made on the first request, so nothing here runs at module load with the mock off.
+function mockAuditEvents(): IdentityAuditEvent[] {
+  mockAuditCache ??= makeMockAuditEvents(Date.now());
+  return mockAuditCache;
+}
+
+function makeMockAuditEvents(now: number): IdentityAuditEvent[] {
+  return Array.from({ length: 120 }, (_, i) => ({
+    id: 120 - i,
+    at: new Date(now - i * 7 * 60_000).toISOString(),
+    outcome: "success",
+    actor_user_id: null,
+    actor_username: "",
+    subject_user_id: null,
+    subject_username: "",
+    client_ip: "",
+    reason: "",
+    detail: {},
+    event: "",
+    ...MOCK_AUDIT_TEMPLATES[i % MOCK_AUDIT_TEMPLATES.length],
+  }));
+}
 
 function mockAudit(q: URLSearchParams): IdentityAuditPage {
   const before = Number(q.get("before")) || 0;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
   const event = q.get("event") ?? "";
-  const rows = mockAuditEvents.filter((e) => (!before || e.id < before) && (!event || e.event === event));
+  const rows = mockAuditEvents().filter((e) => (!before || e.id < before) && (!event || e.event === event));
   const events = rows.slice(0, limit);
   return { events, next_before: rows.length > limit ? events[events.length - 1].id : null };
 }

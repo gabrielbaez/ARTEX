@@ -81,8 +81,13 @@ export const AUDIT_REASONS = [
   "discovery_failed",
 ] as const;
 
-/** Why an event failed, in words; empty for no reason. */
-export function reasonLabel(reason: string): string {
+/**
+ * Why an event failed, in words, by the event it belongs to; empty for no reason. One code reads differently by event:
+ * "groups" of a real sign-in is a claim that grants no role, of a test sign-in a claim that is not a list of names
+ * (server/oidc.go, server/oidc_draft.go). "session" and "not_admin" are written by the test only.
+ */
+export function reasonLabel(event: string, reason: string): string {
+  if (event === "identity.test_login" && reason === "groups") return t("The groups claim is not a list of names");
   switch (reason) {
     case "":
       return "";
@@ -107,9 +112,9 @@ export function reasonLabel(reason: string): string {
     case "stale":
       return t("The draft changed during the test");
     case "not_admin":
-      return t("The signed-in user is not an admin");
+      return t("The Okta account does not map to the admin role");
     case "session":
-      return t("The session could not be created");
+      return t("The admin who started the test no longer has an admin session");
     case "self":
       return t("Cannot act on your own account");
     case "last_break_glass":
@@ -146,10 +151,4 @@ export function detailRows(detail: Record<string, unknown> | null | undefined): 
   return Object.keys(detail)
     .sort()
     .map((k) => [k, detailText(detail[k])]);
-}
-
-/** The exact time in UTC, for a tooltip: "2026-01-10 12:00:00 UTC". */
-export function utcTime(value: string): string {
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : `${d.toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }

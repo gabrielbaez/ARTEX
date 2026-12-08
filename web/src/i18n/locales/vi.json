@@ -3041,8 +3041,6 @@
   "The ID token did not verify": "Không xác minh được ID token",
   "The groups claim grants no role": "Claim nhóm không cấp vai trò nào",
   "A store of this server failed": "Một kho lưu trữ của máy chủ này đã lỗi",
-  "The signed-in user is not an admin": "Người dùng đã đăng nhập không phải quản trị viên",
-  "The session could not be created": "Không thể tạo phiên",
   "Cannot act on your own account": "Không thể thao tác trên tài khoản của chính mình",
   "Last enabled break-glass account": "Tài khoản khẩn cấp cuối cùng còn bật",
   "Last enabled admin": "Quản trị viên cuối cùng còn bật",
@@ -3061,5 +3059,8 @@
   "Failure": "Thất bại",
   "Audit log": "Nhật ký kiểm toán",
   "The test sign-in result could not be read": "Không đọc được kết quả của lần đăng nhập thử",
-  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Hãy chạy lại đăng nhập thử. Nếu vẫn lỗi, hãy xem nhật ký kiểm toán danh tính."
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Hãy chạy lại đăng nhập thử. Nếu vẫn lỗi, hãy xem nhật ký kiểm toán danh tính.",
+  "The groups claim is not a list of names": "Claim nhóm không phải là danh sách tên",
+  "The admin who started the test no longer has an admin session": "Quản trị viên đã bắt đầu bài kiểm thử không còn phiên quản trị",
+  "The Okta account does not map to the admin role": "Tài khoản Okta không ánh xạ tới vai trò quản trị viên"
 }

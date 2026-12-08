@@ -3041,8 +3041,6 @@
   "The ID token did not verify": "O token de identidade não foi verificado",
   "The groups claim grants no role": "A declaração de grupos não concede nenhum papel",
   "A store of this server failed": "Um armazenamento deste servidor falhou",
-  "The signed-in user is not an admin": "O usuário conectado não é administrador",
-  "The session could not be created": "A sessão não pôde ser criada",
   "Cannot act on your own account": "Não é possível agir sobre a própria conta",
   "Last enabled break-glass account": "Última conta de emergência habilitada",
   "Last enabled admin": "Último administrador habilitado",
@@ -3061,5 +3059,8 @@
   "Failure": "Falha",
   "Audit log": "Log de auditoria",
   "The test sign-in result could not be read": "Não foi possível ler o resultado do teste de login",
-  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Inicie o teste de login novamente. Se continuar, consulte o log de auditoria de identidade."
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Inicie o teste de login novamente. Se continuar, consulte o log de auditoria de identidade.",
+  "The groups claim is not a list of names": "A declaração de grupos não é uma lista de nomes",
+  "The admin who started the test no longer has an admin session": "O administrador que iniciou o teste não tem mais uma sessão de administrador",
+  "The Okta account does not map to the admin role": "A conta do Okta não corresponde ao papel de administrador"
 }

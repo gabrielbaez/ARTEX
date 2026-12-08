@@ -17,8 +17,8 @@ import { api } from "@/lib/api";
 import type { IdentityAuditEvent } from "@/lib/types";
 
 import { ALL_EVENTS, AUDIT_PAGE_SIZE, auditReducer, initAuditState } from "../_state/audit.reducer";
-import { AUDIT_EVENTS, detailRows, eventLabel, reasonLabel, utcTime } from "./audit-format";
-import { exactTime } from "./users-format";
+import { AUDIT_EVENTS, detailRows, eventLabel, reasonLabel } from "./audit-format";
+import { exactTime, utcTime } from "./time-format";
 
 // The Audit tab: what happened to sign-in and accounts, newest first. The log is append-only on the server; this
 // page only reads it.
@@ -164,7 +164,7 @@ function AuditRow({ event: e }: { event: IdentityAuditEvent }) {
       <TableCell>{e.actor_username || <span className="text-muted-foreground">—</span>}</TableCell>
       <TableCell>{e.subject_username || <span className="text-muted-foreground">—</span>}</TableCell>
       <TableCell className="font-mono text-xs">{e.client_ip || "—"}</TableCell>
-      <TableCell>{reasonLabel(e.reason) || <span className="text-muted-foreground">—</span>}</TableCell>
+      <TableCell>{reasonLabel(e.event, e.reason) || <span className="text-muted-foreground">—</span>}</TableCell>
       <TableCell className="text-right">
         {rows.length === 0 ? (
           <span className="text-muted-foreground">—</span>

@@ -3041,8 +3041,6 @@
   "The ID token did not verify": "Kimlik belirteci doğrulanamadı",
   "The groups claim grants no role": "Gruplar talebi hiçbir rol vermiyor",
   "A store of this server failed": "Bu sunucunun bir depolama alanı başarısız oldu",
-  "The signed-in user is not an admin": "Oturum açan kullanıcı yönetici değil",
-  "The session could not be created": "Oturum oluşturulamadı",
   "Cannot act on your own account": "Kendi hesabınız üzerinde işlem yapılamaz",
   "Last enabled break-glass account": "Etkin son acil durum hesabı",
   "Last enabled admin": "Etkin son yönetici",
@@ -3061,5 +3059,8 @@
   "Failure": "Başarısız",
   "Audit log": "Denetim günlüğü",
   "The test sign-in result could not be read": "Test oturum açma sonucu okunamadı",
-  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Test oturum açmayı yeniden başlatın. Sürerse kimlik denetim günlüğüne bakın."
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Test oturum açmayı yeniden başlatın. Sürerse kimlik denetim günlüğüne bakın.",
+  "The groups claim is not a list of names": "Gruplar talebi bir ad listesi değil",
+  "The admin who started the test no longer has an admin session": "Testi başlatan yöneticinin artık yönetici oturumu yok",
+  "The Okta account does not map to the admin role": "Okta hesabı yönetici rolüne eşlenmiyor"
 }

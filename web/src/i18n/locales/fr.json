@@ -3041,8 +3041,6 @@
   "The ID token did not verify": "Le jeton d'identité n'a pas pu être vérifié",
   "The groups claim grants no role": "La revendication de groupes n'accorde aucun rôle",
   "A store of this server failed": "Un magasin de données de ce serveur a échoué",
-  "The signed-in user is not an admin": "L'utilisateur connecté n'est pas administrateur",
-  "The session could not be created": "La session n'a pas pu être créée",
   "Cannot act on your own account": "Action impossible sur votre propre compte",
   "Last enabled break-glass account": "Dernier compte de secours activé",
   "Last enabled admin": "Dernier administrateur activé",
@@ -3061,5 +3059,8 @@
   "Failure": "Échec",
   "Audit log": "Journal d'audit",
   "The test sign-in result could not be read": "Le résultat du test de connexion n'a pas pu être lu",
-  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Relancez le test de connexion. Si cela continue, consultez le journal d'audit d'identité."
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Relancez le test de connexion. Si cela continue, consultez le journal d'audit d'identité.",
+  "The groups claim is not a list of names": "La revendication de groupes n'est pas une liste de noms",
+  "The admin who started the test no longer has an admin session": "L'administrateur qui a lancé le test n'a plus de session administrateur",
+  "The Okta account does not map to the admin role": "Le compte Okta n'est associé à aucun rôle d'administrateur"
 }

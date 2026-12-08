@@ -3041,8 +3041,6 @@
   "The ID token did not verify": "ID 令牌验证失败",
   "The groups claim grants no role": "组声明未授予任何角色",
   "A store of this server failed": "此服务器的一个存储出现故障",
-  "The signed-in user is not an admin": "已登录的用户不是管理员",
-  "The session could not be created": "无法创建会话",
   "Cannot act on your own account": "不能对自己的账户执行此操作",
   "Last enabled break-glass account": "最后一个已启用的应急账户",
   "Last enabled admin": "最后一个已启用的管理员",
@@ -3061,5 +3059,8 @@
   "Failure": "失败",
   "Audit log": "审计日志",
   "The test sign-in result could not be read": "无法读取测试登录的结果",
-  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "请重新开始测试登录。如果问题持续，请查看身份审计日志。"
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "请重新开始测试登录。如果问题持续，请查看身份审计日志。",
+  "The groups claim is not a list of names": "组声明不是名称列表",
+  "The admin who started the test no longer has an admin session": "发起测试的管理员已不再拥有管理员会话",
+  "The Okta account does not map to the admin role": "该 Okta 账户未映射到管理员角色"
 }
