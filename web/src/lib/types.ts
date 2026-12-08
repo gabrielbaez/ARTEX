@@ -2075,3 +2075,29 @@ export interface AdminUser {
   // Sessions that are not revoked and not expired.
   active_sessions: number;
 }
+
+// IdentityAuditEvent is one row of GET /api/admin/identity/audit (the Audit tab of System > Identity). The log is
+// append-only. Usernames are snapshots taken when the event was written, so they stay readable after a user is deleted.
+export interface IdentityAuditEvent {
+  id: number;
+  // RFC 3339, UTC.
+  at: string;
+  // A name such as "auth.login"; one this page has no label for is shown as it is.
+  event: string;
+  outcome: "success" | "failure";
+  actor_user_id: number | null;
+  actor_username: string;
+  subject_user_id: number | null;
+  subject_username: string;
+  client_ip: string;
+  // A short code such as "bad_credentials"; empty when there is nothing to say.
+  reason: string;
+  // Non-secret facts of the event. Values are text, numbers or booleans; show them as text, never as HTML.
+  detail: Record<string, unknown>;
+}
+
+// IdentityAuditPage is a page of events, newest first. next_before is the `before` of the next page, null on the last.
+export interface IdentityAuditPage {
+  events: IdentityAuditEvent[];
+  next_before: number | null;
+}

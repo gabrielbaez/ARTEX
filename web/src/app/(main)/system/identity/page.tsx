@@ -8,11 +8,12 @@ import { useAdminGate, useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 
+import { AuditTab } from "./_components/audit-tab";
 import { AuthTab } from "./_components/auth-tab";
 import { UsersTab } from "./_components/users-tab";
 
 // Stable reference: useQueryState lists it among its callback dependencies.
-const TABS = ["auth", "users"] as const;
+const TABS = ["auth", "users", "audit"] as const;
 
 // System → Identity: how people sign in and who they are. Admins only. The server refuses everyone else
 // on every route below, so the notice is a courtesy.
@@ -41,12 +42,16 @@ export default function IdentityPage() {
         <TabsList>
           <TabsTrigger value="auth">{t("Authentication")}</TabsTrigger>
           <TabsTrigger value="users">{t("Users")}</TabsTrigger>
+          <TabsTrigger value="audit">{t("Audit log")}</TabsTrigger>
         </TabsList>
         <TabsContent value="auth">
           <AuthTab />
         </TabsContent>
         <TabsContent value="users">
           <UsersTab />
+        </TabsContent>
+        <TabsContent value="audit">
+          <AuditTab />
         </TabsContent>
       </Tabs>
     );
