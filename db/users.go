@@ -317,6 +317,8 @@ type UserSession struct {
 	Username     string `json:"username,omitempty"`
 	DisplayName  string `json:"display_name,omitempty"`
 	UserDisabled bool   `json:"user_disabled,omitempty"`
+	// Roles are the user's global roles (GlobalRoles), most privileged first.
+	Roles []string `json:"-"`
 }
 
 // Active reports whether the session is neither revoked nor expired at now,
@@ -355,19 +357,51 @@ RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.
 // valid.
 func (d *DB) GetSession(id string) (*UserSession, error) {
 	var s UserSession
+	var roles string
 	err := d.QueryRow(`SELECT s.id, s.user_id, s.created_at, s.expires_at, s.last_seen_at, s.revoked_at,
-	s.user_agent, s.client_ip, u.username, u.display_name, u.disabled_at IS NOT NULL
+	s.user_agent, s.client_ip, u.username, u.display_name, u.disabled_at IS NOT NULL, `+globalRolesSQL+`
 FROM user_sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id=$1`, id).Scan(
 		&s.ID, &s.UserID, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt, &s.RevokedAt, &s.UserAgent, &s.ClientIP,
-		&s.Username, &s.DisplayName, &s.UserDisabled)
+		&s.Username, &s.DisplayName, &s.UserDisabled, &roles)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	s.Roles = splitRoles(roles)
 	return &s, nil
+}
+
+// globalRolesSQL is a select-list expression: the role names of the users row
+// u, from bindings of any source that apply everywhere (company_id NULL), once
+// each and the most privileged first, comma separated (empty for none). A role
+// bound to one company only is not counted: nothing enforces company scope yet.
+const globalRolesSQL = `COALESCE((SELECT string_agg(role, ',' ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END)
+	FROM (SELECT DISTINCT role FROM role_bindings WHERE user_id = u.id AND company_id IS NULL) b), '')`
+
+func splitRoles(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+// GlobalRoles returns the user's global roles (see globalRolesSQL), the most
+// privileged first; none for a user without any or without a row. A session
+// check gets them with GetSession, in the same query; this is for a check that
+// has no session row (a token issued before session rows).
+func (d *DB) GlobalRoles(userID int64) ([]string, error) {
+	var roles string
+	err := d.QueryRow(`SELECT `+globalRolesSQL+` FROM users u WHERE u.id=$1`, userID).Scan(&roles)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return splitRoles(roles), nil
 }
 
 // TouchSession sets last_seen_at to now on an active session. ok is false when
