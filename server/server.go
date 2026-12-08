@@ -88,6 +88,9 @@ type Server struct {
 	// limits session row reads and last_seen_at writes.
 	sessions  sessionStore
 	sessCache sessionCache
+	// oidc holds the single sign-on state: sign-in transactions, one-time
+	// handoff codes and the cached provider (oidc.go).
+	oidc oidcState
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -836,11 +839,17 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
-	// Auth routes. Status, init and login are public (the sign-in flow runs
-	// before a session exists); the rest need one, and requireAuth checks it.
+	// Auth routes. Status, init, login and the three single sign-on steps are
+	// public (the sign-in flow runs before a session exists); the rest need
+	// one, and requireAuth checks it. Each public route is its own pattern: no
+	// prefix is exempt, so a new route under /api/auth/oidc/ needs a session
+	// unless it is registered public here.
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
+	s.handle(mux, "GET /api/auth/oidc/login", perm.Public, s.oidcLogin)
+	s.handle(mux, "GET /api/auth/oidc/callback", perm.Public, s.oidcCallback)
+	s.handle(mux, "POST /api/auth/oidc/exchange", perm.Public, s.oidcExchange)
 	s.handle(mux, "GET /api/auth/me", perm.Authenticated, s.authMe)
 	s.handle(mux, "POST /api/auth/change-password", perm.Authenticated, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Authenticated, s.authLogout)

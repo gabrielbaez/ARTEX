@@ -110,6 +110,55 @@ expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because t
 packages share a Postgres service and use suffixed per-package databases
 (`SuffixTestDatabase`).
 
+## 6. Single sign-on (OpenID Connect)
+
+The sign-in core is in place; there is no way to switch it on yet. The admin API and
+the draft, test and activate steps arrive in a later phase, and no environment
+variable or flag activates it. Until then a provider row (`identity_providers`) can
+only be inserted by hand, and role gating on routes is not in this phase, so do not
+activate one on a shared instance.
+
+What an active provider does:
+
+- `GET /api/auth/oidc/login` starts an Authorization Code flow with PKCE (S256) and a
+  per-sign-in `state` and `nonce`, and binds the browser with an `HttpOnly`,
+  `SameSite=Lax` cookie: `__Host-artex_oidc` (`Secure`, `Path=/`) when the request or
+  the `redirect_url` is https, so a sibling subdomain cannot plant it, and `artex_oidc`
+  scoped to `/api/auth/oidc` over plain http. A sign-in must finish within 10 minutes,
+  in the same browser, and is held in the memory of this process: a restart or a second
+  instance drops pending sign-ins and the user starts again. A user who loses every
+  mapped group at the next sign-in loses the roles and every open session at once.
+- `GET /api/auth/oidc/callback` exchanges the code on the server, verifies the ID token
+  (signature, issuer, audience `client_id`, expiry, nonce) and maps the groups claim to
+  roles. The browser lands on `/login/#handoff=<code>`; the page trades that one-time
+  code (valid one minute, once, only from the same browser) at
+  `POST /api/auth/oidc/exchange` for the usual session token. Failures land on
+  `/login/#sso_error=<code>` with one of `state`, `provider`, `token`, `groups`,
+  `disabled`, `rate_limited`, `unavailable`. Nothing the provider says is shown or
+  logged.
+- While a provider is active, every web password path (`/api/auth/login`, `/init`,
+  `/change-password`) answers 403 for every account including ARTEX, `/api/auth/status`
+  reports `"mode":"oidc"`, and no setup token is printed. Recovery is host-side and
+  comes with the admin phase. Sessions already issued by password stay valid until
+  they expire or are revoked; the phase that activates a provider revokes them.
+- Every request to the provider (discovery, token, keys) goes through the same URL guard
+  as the model endpoints: https only, public addresses only, redirects stay on the
+  origin. A provider on a private address needs its `host:port` in
+  `ARTEX_LLM_PRIVATE_ENDPOINTS`.
+
+Provider settings for the identity provider's side (Okta): an application of type
+**Web**, grant **Authorization Code** with PKCE, sign-in redirect URI
+`<public URL>/api/auth/oidc/callback` (the same value as `redirect_url`), and a
+**groups claim** in the ID token (Okta: a Groups claim on the authorization server, name
+`groups` unless `groups_claim` says otherwise). The claim must be an array of strings.
+`admin_group`, `operator_group` and `approver_group` name the group that grants each
+role; an empty one grants nothing, and a user in none of them cannot sign in. A user
+is matched by the pair of the ID token's issuer and `sub`, never by email or username.
+`scopes` (default `openid profile email`, space separated) must include `openid`; a
+provider without it is refused as misconfigured. Session length and
+idle time come from `session_ttl_seconds` and `idle_ttl_seconds` (idle never below 5
+minutes).
+
 ## Rotating `jwt.key` and `secret.key`
 
 Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for
