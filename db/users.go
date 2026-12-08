@@ -13,8 +13,8 @@ import (
 )
 
 // Users, identity-provider links and sessions (migration 0029_users.sql).
-// Nothing outside this package calls these yet: login still uses the single
-// ARTEX account in settings (server/auth.go).
+// Login, session checks and the ARTEX password use them (server/auth.go); the
+// identity-provider links are not used yet.
 
 // User sources: the only values the users.source CHECK allows.
 const (
@@ -187,6 +187,49 @@ func (d *DB) SetUserPassword(id int64, hash string) (ok bool, err error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// TouchLastLogin sets last_login_at to now after a successful sign-in.
+func (d *DB) TouchLastLogin(id int64) error {
+	_, err := d.Exec(`UPDATE users SET last_login_at=now() WHERE id=$1`, id)
+	return err
+}
+
+// CopySettingPassword runs, once, the move of the bcrypt hash stored in the
+// setting settingKey (auth.password_hash, where releases before the users
+// table kept the ARTEX password) onto user username. In one transaction it
+// inserts the setting markerKey, and only if that insert is the one that
+// created it, copies the hash when the user has no password yet and the
+// setting holds one. Later calls, and a second server running this at the
+// same time (its insert waits for the first transaction), find the marker and
+// change nothing. That keeps the copy from bringing an old password back after
+// an operator cleared the user's hash by hand to run the first-time setup
+// again. The setting settingKey is left as it is. copied is false when there
+// was nothing to copy, or the copy had already been done.
+func (d *DB) CopySettingPassword(settingKey, markerKey, username string) (copied bool, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, 'done') ON CONFLICT (key) DO NOTHING`, markerKey)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	res, err = tx.Exec(`UPDATE users u SET password_hash=s.value, updated_at=now()
+FROM settings s
+WHERE s.key=$1 AND s.value <> '' AND lower(u.username)=lower($2) AND u.password_hash IS NULL`, settingKey, username)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
 }
 
 // DisableUser marks the user disabled and revokes all of its sessions in the

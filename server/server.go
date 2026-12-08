@@ -238,6 +238,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			OnUnavailable: s.pauseTaskForSandboxFailure,
 		})
 	}
+	s.migrateAuthPassword()
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
@@ -821,12 +822,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth)
+	// Auth routes. Status, init and login are public (the sign-in flow runs
+	// before a session exists); the rest need one, and requireAuth checks it.
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
-	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
-	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/auth/me", perm.Authenticated, s.authMe)
+	s.handle(mux, "POST /api/auth/change-password", perm.Authenticated, s.authChangePassword)
+	s.handle(mux, "POST /api/auth/logout", perm.Authenticated, s.authLogout)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1171,11 +1174,13 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
+	securedAPI := cors(s.requireAuth(mux, s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Posture is a live security snapshot. Set no-store before auth so counts
-		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" {
+		// Posture is a live security snapshot, and everything under /api/auth/
+		// is about one session or one user (a token, who is signed in, whether a
+		// password is set). Set no-store before auth so those responses, 401 and
+		// 503 included, cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" || strings.HasPrefix(r.URL.Path, "/api/auth/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -46,15 +47,28 @@ func signLegacyJWT(key []byte, version int64, iat, exp *jwt.NumericDate) (string
 
 // memSessions is an in-memory sessionStore with one user (ARTEX, id 1, unless
 // a test changes it). err, when set, fails every call. onGet, when set, runs
-// inside GetSession after the row is read.
+// inside GetSession after the row is read; onUser likewise in
+// GetUserByUsername.
 type memSessions struct {
-	mu      sync.Mutex
-	user    *db.User
-	rows    map[string]*db.UserSession
-	gets    int
-	touches int
-	err     error
-	onGet   func(id string)
+	mu         sync.Mutex
+	user       *db.User
+	rows       map[string]*db.UserSession
+	gets       int
+	touches    int
+	lastLogins int
+	err        error
+	onGet      func(id string)
+	onUser     func()
+}
+
+// testHash returns a bcrypt hash of pw at the lowest cost.
+func testHash(t *testing.T, pw string) string {
+	t.Helper()
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(h)
 }
 
 func newMemSessions() *memSessions {
@@ -64,8 +78,30 @@ func newMemSessions() *memSessions {
 
 func (m *memSessions) GetUserByUsername(name string) (*db.User, error) {
 	m.mu.Lock()
+	var u *db.User
+	if m.err == nil && strings.EqualFold(strings.TrimSpace(name), m.user.Username) {
+		c := *m.user
+		u = &c
+	}
+	err, onUser := m.err, m.onUser
+	m.mu.Unlock()
+	if onUser != nil {
+		onUser()
+	}
+	return u, err
+}
+
+func (m *memSessions) TouchLastLogin(int64) error {
+	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.err != nil || !strings.EqualFold(name, m.user.Username) {
+	m.lastLogins++
+	return m.err
+}
+
+func (m *memSessions) GetUserByID(id int64) (*db.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil || id != m.user.ID {
 		return nil, m.err
 	}
 	c := *m.user
@@ -135,6 +171,24 @@ func (m *memSessions) RevokeSession(id string) (bool, error) {
 
 func (m *memSessions) DeleteExpiredSessions() (int64, error) { return 0, m.err }
 
+// setARTEXPassword stores hash (none when empty) as the password of the ARTEX
+// user, which every test database shares, and returns a function that puts the
+// previous one back. Defer it before the manager is closed.
+func setARTEXPassword(t *testing.T, pg *db.DB, hash string) (restore func()) {
+	t.Helper()
+	var prev string
+	if err := pg.QueryRow(`SELECT COALESCE(password_hash, '') FROM users WHERE lower(username)='artex'`).Scan(&prev); err != nil {
+		t.Fatal(err)
+	}
+	set := func(h string) {
+		if _, err := pg.Exec(`UPDATE users SET password_hash=NULLIF($1, '') WHERE lower(username)='artex'`, h); err != nil {
+			t.Error(err)
+		}
+	}
+	set(hash)
+	return func() { set(prev) }
+}
+
 // sessionTestServer returns a Server backed by PostgreSQL, with its own
 // password keys and the password set, and a login function.
 func sessionTestServer(t *testing.T) (*Server, func() string) {
@@ -144,6 +198,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(setARTEXPassword(t, m.pg, ""))
 	stamp := time.Now().UnixNano()
 	s := &Server{
 		m:              m,
@@ -186,7 +241,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 // protectedStatus runs a request with token through requireAuth.
 func protectedStatus(s *Server, token string) int {
 	w := httptest.NewRecorder()
-	s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	})).ServeHTTP(w, requestWithToken("GET", "/api/tasks", token))
 	return w.Code
@@ -344,22 +399,17 @@ func TestPasswordChangeRevokesSessions(t *testing.T) {
 // not give that login a token valid after the change: the version is read
 // before the hash.
 func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
-	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse-1"), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), sessions: newMemSessions()}
+	store := newMemSessions()
+	store.user.PasswordHash = testHash(t, "correct-horse-1")
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), sessions: store}
 	s.applyPasswordVersion(1)
-	getSetting := func(string) (string, bool, error) {
-		// The change commits and is applied right after this read.
-		defer func() {
-			s.applyPasswordVersion(2)
-			s.sessCache.revokedAll()
-		}()
-		return string(hash), true, nil
+	// The change commits and is applied right after the hash is read.
+	store.onUser = func() {
+		s.applyPasswordVersion(2)
+		s.sessCache.revokedAll()
 	}
 	w := httptest.NewRecorder()
-	s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)), getSetting)
+	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)))
 	if w.Code != 200 {
 		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -379,7 +429,7 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 func TestSessionStoreErrorFailsClosed(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +443,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 	if got := logoutStatus(s, tok); got != 503 {
 		t.Errorf("logout on store error: status %d, want 503", got)
 	}
-	if _, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0); err == nil {
+	if _, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user); err == nil {
 		t.Error("a session was issued while the store failed")
 	}
 	// No store at all: a jti token is rejected.
@@ -407,7 +457,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 func TestSessionReadsAndTouchesLimited(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +496,7 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +535,7 @@ func expireCacheEntries(s *Server) {
 func TestLogoutDuringCheckNotCached(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +572,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,6 +692,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(setARTEXPassword(t, m.pg, ""))
 	u, err := m.pg.GetUserByUsername(artexUsername)
 	if err != nil || u == nil {
 		t.Fatalf("ARTEX user: %v, %v", u, err)
@@ -688,7 +739,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 func TestChangePasswordStoreErrorIs503(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, pwdLimit: newLoginLimiter(time.Now)}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +758,7 @@ func TestChangePasswordStoreErrorIs503(t *testing.T) {
 func TestStreamLogsStopsAfterLogout(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,9 +866,7 @@ func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
 	if got := protectedStatus(s, old); got != 200 {
 		t.Fatalf("legacy token before the reset: status %d", got)
 	}
-	if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, s.authHashKey); err != nil {
-		t.Fatal(err)
-	}
+	setARTEXPassword(t, s.m.pg, "") // the hash removed by hand; the cleanup of sessionTestServer restores the original
 	s.setupToken = "setup-ok"
 	w := httptest.NewRecorder()
 	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-9","setup_token":"setup-ok"}`)))
@@ -861,10 +910,13 @@ func TestRequireAuthPassesPrincipal(t *testing.T) {
 	store := newMemSessions()
 	store.user = &db.User{ID: 7, Username: "alice", DisplayName: "Alice A."}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok := tokenFor(t, s, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var who string
 	var p *Principal
-	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ = principalFrom(r.Context())
 		store.err = errors.New("db down") // a second check would fail now
 		who = s.approver(r)
@@ -895,7 +947,7 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	cancel()
 	store := newMemSessions()
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,24 +977,162 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	}
 }
 
-// tokenFor returns a token for a session of user u, whom login does not sign
-// in yet (only ARTEX has a password): the row is created as login does, then
-// the token is signed for u's id.
-func tokenFor(t *testing.T, s *Server, u *db.User) string {
-	t.Helper()
-	jti, err := newSessionID()
+// postLogin runs a login request from its own address, so the per-IP limit of
+// one attempt does not decide the answer of the next, and returns the reply
+// and how long the handler took.
+func postLogin(s *Server, n int, username, password string) (*httptest.ResponseRecorder, time.Duration) {
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(string(body)))
+	r.RemoteAddr = fmt.Sprintf("192.0.2.%d:4000", n)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	s.authLogin(w, r)
+	return w, time.Since(start)
+}
+
+// Login reads the users table: a local user with a password signs in under
+// any letter case of the name, gets a token that names them by id, and has
+// last_login_at set. Another user's password opens nothing.
+func TestLoginAgainstUsersTable(t *testing.T) {
+	s, _ := sessionTestServer(t)
+	name := fmt.Sprintf("Alice-%d", time.Now().UnixNano())
+	alice, err := s.m.pg.CreateUser(db.NewUser{Username: name, DisplayName: "Alice A.", PasswordHash: testHash(t, "alice-password-1")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	exp := time.Now().Add(time.Hour)
-	if _, err := s.sessionStore().CreateSession(jti, u.ID, exp, "", ""); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, alice.ID) })
+	if alice.LastLoginAt != nil {
+		t.Fatal("a new user has logged in")
 	}
-	tok, err := signSessionJWT(s.jwtKey, s.pwdVersion.Load(), u.ID, jti, exp)
+
+	w, _ := postLogin(s, 1, strings.ToUpper(name), "alice-password-1")
+	if w.Code != 200 {
+		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" {
+		t.Fatalf("login token: %v body=%s", err, w.Body.String())
+	}
+	if claims, _ := parseSessionJWT(out.Token, s.jwtKey); claims == nil || claims.Subject != strconv.FormatInt(alice.ID, 10) {
+		t.Errorf("claims = %+v, want the subject %d", claims, alice.ID)
+	}
+	if row, _ := s.m.pg.GetSession(tokenJTI(t, s, out.Token)); row == nil || row.UserID != alice.ID {
+		t.Errorf("session row = %+v, want alice's", row)
+	}
+	p, err := s.checkSession(out.Token)
+	if err != nil || p == nil || p.UserID != alice.ID || p.Username != name || p.DisplayName != "Alice A." {
+		t.Errorf("principal = %+v, %v; want alice (username as stored)", p, err)
+	}
+	if u, _ := s.m.pg.GetUserByID(alice.ID); u == nil || u.LastLoginAt == nil {
+		t.Errorf("last_login_at after login = %+v, want it set", u)
+	}
+
+	for _, c := range []struct{ user, pw string }{{name, "correct-horse-1"}, {"ARTEX", "alice-password-1"}} {
+		if w, _ := postLogin(s, 2, c.user, c.pw); w.Code != 401 {
+			t.Errorf("login %s with the other user's password: status %d, want 401", c.user, w.Code)
+		}
+	}
+}
+
+// An unknown user, a user without a password (single sign-on only) and a
+// wrong password get the very same reply, and the first two spend a bcrypt
+// comparison against the fixed dummy hash, as the third does.
+func TestLoginFailuresAreIndistinguishable(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	withPassword := newMemSessions()
+	h, err := bcrypt.GenerateFromPassword([]byte("right-password-1"), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tok
+	withPassword.user.PasswordHash = string(h)
+	ssoOnly := newMemSessions()
+	ssoOnly.user = &db.User{ID: 2, Username: "sso-user", Source: db.UserSourceOIDC}
+
+	var wantCode, wantBody, wantType string
+	var wrongTook time.Duration
+	for i, c := range []struct {
+		name  string
+		store *memSessions
+		user  string
+		pw    string
+	}{
+		{"wrong password", withPassword, "ARTEX", "wrong-password-1"},
+		{"unknown user", withPassword, "nobody", "right-password-1"},
+		{"no password", ssoOnly, "sso-user", "anything-at-all"},
+		{"NUL in the name", withPassword, "AR\x00TEX", "right-password-1"},
+		{"empty name", withPassword, "", "right-password-1"},
+	} {
+		s := &Server{jwtKey: key, loginLimit: newLoginLimiter(time.Now), sessions: c.store}
+		w, took := postLogin(s, i+1, c.user, c.pw)
+		if i == 0 {
+			wantCode, wantBody, wantType, wrongTook = fmt.Sprint(w.Code), w.Body.String(), w.Header().Get("Content-Type"), took
+			if w.Code != 401 || wrongTook < 10*time.Millisecond {
+				t.Fatalf("wrong password: status %d after %v, want 401 after a bcrypt comparison", w.Code, wrongTook)
+			}
+			continue
+		}
+		if fmt.Sprint(w.Code) != wantCode || w.Body.String() != wantBody || w.Header().Get("Content-Type") != wantType {
+			t.Errorf("%s: %d %q (%s), want the reply of a wrong password: %s %q (%s)",
+				c.name, w.Code, w.Body.String(), w.Header().Get("Content-Type"), wantCode, wantBody, wantType)
+		}
+		// Not compared with the wrong password's time: a floor that only a
+		// real comparison reaches, since the stub store answers at once.
+		if took < 10*time.Millisecond {
+			t.Errorf("%s: answered in %v, without a bcrypt comparison", c.name, took)
+		}
+	}
+	if store := withPassword; store.lastLogins != 0 || len(store.rows) != 0 {
+		t.Error("a failed login recorded a login or a session")
+	}
+}
+
+// A disabled user is denied: with the right password at login (403 and no
+// session), with a wrong one as any other failure.
+func TestDisabledUserLoginDenied(t *testing.T) {
+	store := newMemSessions()
+	store.user.PasswordHash = testHash(t, "right-password-1")
+	now := time.Now()
+	store.user.DisabledAt = &now
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), sessions: store}
+	if w, _ := postLogin(s, 1, "ARTEX", "right-password-1"); w.Code != 403 {
+		t.Errorf("disabled user, right password: status %d, want 403", w.Code)
+	}
+	unknown, _ := postLogin(s, 2, "nobody", "right-password-1")
+	if w, _ := postLogin(s, 3, "ARTEX", "wrong-password-1"); w.Code != 401 || w.Body.String() != unknown.Body.String() {
+		t.Errorf("disabled user, wrong password: %d %q, want the reply for an unknown user", w.Code, w.Body.String())
+	}
+	if len(store.rows) != 0 || store.lastLogins != 0 {
+		t.Errorf("a disabled user got %d sessions and %d logins recorded", len(store.rows), store.lastLogins)
+	}
+	store.user.DisabledAt = nil
+	if w, _ := postLogin(s, 4, "ARTEX", "right-password-1"); w.Code != 200 || store.lastLogins != 1 {
+		t.Errorf("enabled again: status %d, last logins %d, want 200 and 1", w.Code, store.lastLogins)
+	}
+}
+
+// A correct password that ends in 403 (disabled user) does not clear the
+// caller's attempt count: knowing a disabled account's password must not buy
+// an IP endless guesses against the others.
+func TestDisabledLoginDoesNotResetLimiter(t *testing.T) {
+	store := newMemSessions()
+	store.user.PasswordHash = testHash(t, "right-password-1")
+	now := time.Now()
+	store.user.DisabledAt = &now
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), sessions: store}
+	for i := 1; i <= loginMaxAttempts; i++ {
+		user, pw, want := "nobody", "wrong-password-1", 401
+		if i == loginMaxAttempts/2 { // one correct login of the disabled user in the middle
+			user, pw, want = "ARTEX", "right-password-1", 403
+		}
+		if w, _ := postLogin(s, 1, user, pw); w.Code != want {
+			t.Fatalf("attempt %d: status %d, want %d", i, w.Code, want)
+		}
+	}
+	if w, _ := postLogin(s, 1, "nobody", "wrong-password-1"); w.Code != 429 {
+		t.Errorf("attempt %d from the same IP: status %d, want 429", loginMaxAttempts+1, w.Code)
+	}
 }
 
 // Disabling a user in this process ends their cached sessions at once, the
@@ -972,7 +1162,10 @@ func TestTokenMustNameTheSessionUser(t *testing.T) {
 	store := newMemSessions()
 	store.user = &db.User{ID: 7, Username: "alice"}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	good := tokenFor(t, s, store.user)
+	good, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	jti := tokenJTI(t, s, good)
 	exp := time.Now().Add(time.Hour)
 	otherUser, err := signSessionJWT(s.jwtKey, 0, 8, jti, exp)
@@ -1029,6 +1222,7 @@ func TestLegacyTokenOnlyForEnabledARTEX(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		store.user = &db.User{ID: 1, Username: sub}
 		if got := protectedStatus(s, tok); got != 401 {
 			t.Errorf("legacy token naming %q: status %d, want 401", sub, got)
 		}
@@ -1039,4 +1233,220 @@ func TestLegacyTokenOnlyForEnabledARTEX(t *testing.T) {
 	if got := protectedStatus(s, legacy); got != 401 {
 		t.Errorf("legacy token without an ARTEX user: status %d, want 401", got)
 	}
+}
+
+// The password setting is copied onto ARTEX once, at the first start, and
+// kept; from then on login uses the user's password. A later start does not
+// bring the setting's hash back after the user's was cleared (to run the
+// first-time setup again), or after it changed.
+func TestStartupPasswordMigration(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	defer setARTEXPassword(t, m.pg, "")()
+	key := fmt.Sprintf("test.password_hash.%d", time.Now().UnixNano())
+	defer func() { _, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, key, key+".migrated") }()
+	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), authHashKey: key}
+	status := func() bool {
+		w := httptest.NewRecorder()
+		s.authStatus(w, httptest.NewRequest("GET", "/api/auth/status", nil))
+		return strings.Contains(w.Body.String(), `"initialized":true`)
+	}
+	artexHash := func() string {
+		u, err := m.pg.GetUserByUsername(artexUsername)
+		if err != nil || u == nil {
+			t.Fatalf("ARTEX: %+v, %v", u, err)
+		}
+		return u.PasswordHash
+	}
+
+	hash := testHash(t, "migrated-password-1")
+	if err := m.pg.SetSetting(key, hash); err != nil {
+		t.Fatal(err)
+	}
+	if status() {
+		t.Fatal("the setting alone counts as a password before the migration")
+	}
+	s.migrateAuthPassword()
+	if got := artexHash(); got != hash {
+		t.Fatalf("ARTEX hash after the migration = %q, want the setting's", got)
+	}
+	if got, _, _ := m.pg.GetSetting(key); got != hash {
+		t.Error("the setting was not kept")
+	}
+	if !status() {
+		t.Error("not initialized after the migration")
+	}
+	if w, _ := postLogin(s, 1, "ARTEX", "migrated-password-1"); w.Code != 200 {
+		t.Errorf("login with the migrated password: status %d body=%s", w.Code, w.Body.String())
+	}
+
+	// The operator clears the hash to run the first-time setup again, and the
+	// server restarts: the setting's hash is not copied back.
+	setARTEXPassword(t, m.pg, "")
+	s.migrateAuthPassword()
+	if got := artexHash(); got != "" {
+		t.Errorf("a later start copied the old password back: %q", got)
+	}
+	if status() {
+		t.Error("initialized again by a restart, so no setup token would be issued")
+	}
+
+	// And a password set since is not replaced either.
+	changed := testHash(t, "changed-password-1")
+	setARTEXPassword(t, m.pg, changed)
+	s.migrateAuthPassword()
+	if got := artexHash(); got != changed {
+		t.Errorf("a later start replaced the user's password: %q", got)
+	}
+}
+
+// Setup and change-password write the user's password, not only a setting,
+// and keep ARTEX's setting current for a rollback. Another user's change
+// leaves ARTEX and the setting alone.
+func TestPasswordWritesUserAndMirror(t *testing.T) {
+	s, login := sessionTestServer(t)
+	check := func(pw string) {
+		t.Helper()
+		u, _ := s.m.pg.GetUserByUsername(artexUsername)
+		mirror, _, _ := s.m.pg.GetSetting(s.authHashKey)
+		if u == nil || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(pw)) != nil || mirror != u.PasswordHash {
+			t.Fatalf("ARTEX password and the setting do not both match %q: user=%+v mirror=%q", pw, u, mirror)
+		}
+	}
+	change := func(tok, old, neu string) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(fmt.Sprintf(`{"old_password":%q,"new_password":%q}`, old, neu)))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		s.authChangePassword(w, r)
+		if w.Code != 200 {
+			t.Fatalf("change status=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+	check("correct-horse-1")
+	change(login(), "correct-horse-1", "correct-horse-2")
+	check("correct-horse-2")
+
+	name := fmt.Sprintf("bob-%d", time.Now().UnixNano())
+	bob, err := s.m.pg.CreateUser(db.NewUser{Username: name, PasswordHash: testHash(t, "bobs-password-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, bob.ID) })
+	w, _ := postLogin(s, 1, name, "bobs-password-1")
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" {
+		t.Fatalf("bob's login: %d %s", w.Code, w.Body.String())
+	}
+	change(out.Token, "bobs-password-1", "bobs-password-2")
+	check("correct-horse-2") // ARTEX and its setting are untouched
+	if u, _ := s.m.pg.GetUserByID(bob.ID); u == nil || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("bobs-password-2")) != nil {
+		t.Errorf("bob's password after his change = %+v", u)
+	}
+}
+
+func meRequest(h http.Handler, tok string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", "/api/auth/me", nil)
+	if tok != "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// /api/auth/me answers with the user of the request's own session, read from
+// the users table, and nothing of its password. A session of another user
+// gets that user, not whoever signed in last.
+func TestMeReturnsTheSessionsUser(t *testing.T) {
+	store := newMemSessions()
+	email := "alice@example.test"
+	store.user = &db.User{ID: 7, Username: "alice", DisplayName: "Alice A.", Email: &email,
+		Source: db.UserSourceLocal, PasswordHash: "secret-hash"}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	h := s.handlerFor(s.apiRoutes())
+	tok := tokenFor(t, s, store.user)
+
+	w := meRequest(h, tok)
+	if w.Code != 200 {
+		t.Fatalf("status %d body=%s", w.Code, w.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": float64(7), "username": "alice", "display_name": "Alice A.",
+		"email": email, "source": db.UserSourceLocal, "is_break_glass": false}
+	if !maps.Equal(got, want) {
+		t.Errorf("me = %v, want %v", got, want)
+	}
+	if strings.Contains(w.Body.String(), "secret-hash") {
+		t.Error("the password hash is in the reply")
+	}
+
+	// The same server, a session of the ARTEX user: it is reported as ARTEX.
+	store.user = &db.User{ID: 1, Username: artexUsername, DisplayName: artexUsername, Source: db.UserSourceLocal, IsBreakGlass: true}
+	artex := tokenFor(t, s, store.user)
+	if w := meRequest(h, artex); w.Code != 200 || !strings.Contains(w.Body.String(), `"username":"ARTEX"`) || !strings.Contains(w.Body.String(), `"is_break_glass":true`) {
+		t.Errorf("ARTEX me: status %d body=%s", w.Code, w.Body.String())
+	}
+	// The first token's user is no longer in the store.
+	if w := meRequest(h, tok); w.Code != 401 {
+		t.Errorf("a session whose user is gone from the store: status %d, want 401", w.Code)
+	}
+	if w := meRequest(h, ""); w.Code != 401 {
+		t.Errorf("no token: status %d, want 401", w.Code)
+	}
+	now := time.Now()
+	store.user.DisabledAt = &now
+	expireCacheEntries(s)
+	if w := meRequest(h, artex); w.Code != 401 {
+		t.Errorf("disabled user: status %d, want 401", w.Code)
+	}
+}
+
+// Every /api/auth/ response is marked no-store, whatever its status, so
+// neither a token nor "who is signed in" is kept by a browser or a proxy.
+func TestAuthResponsesAreNoStore(t *testing.T) {
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, m: &Manager{}, loginLimit: newLoginLimiter(time.Now)}
+	h := s.handlerFor(s.apiRoutes())
+	tok := tokenFor(t, s, store.user)
+	for _, tc := range []struct {
+		method, path string
+		bearer       bool
+	}{
+		{"GET", "/api/auth/me", true},
+		{"GET", "/api/auth/me", false},
+		{"GET", "/api/auth/status", false},
+		{"POST", "/api/auth/logout", true},
+		{"POST", "/api/auth/logout", false},
+		{"POST", "/api/auth/login", false},
+		{"GET", "/api/auth/nothing", false},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.bearer {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s %s bearer=%v (status %d): Cache-Control = %q, want no-store", tc.method, tc.path, tc.bearer, w.Code, got)
+		}
+	}
+}
+
+// tokenFor returns a token for a new session of user u.
+func tokenFor(t *testing.T, s *Server, u *db.User) string {
+	t.Helper()
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), s.pwdVersion.Load(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }

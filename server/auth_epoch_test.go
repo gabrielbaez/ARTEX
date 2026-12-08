@@ -55,6 +55,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	defer setARTEXPassword(t, m.pg, "")()
 
 	stamp := time.Now().UnixNano()
 	s := &Server{
@@ -113,7 +114,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	}
 
 	reached := false
-	s.requireAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	s.requireAuth(nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		reached = true
 	})).ServeHTTP(httptest.NewRecorder(), requestWithToken("GET", "/api/tasks", issued.Token))
 	if reached {
@@ -191,6 +192,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	defer setARTEXPassword(t, m.pg, "")()
 
 	stamp := time.Now().UnixNano()
 	s := &Server{

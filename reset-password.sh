@@ -2,11 +2,18 @@
 # =============================================================================
 # ARTEX admin password reset script
 #
-# The login username is fixed as ARTEX; the password is stored as a bcrypt hash in
-# the auth.password_hash key of the settings table. The same transaction increments
-# auth.password_version and revokes the account's sessions. This script uses pgcrypto to generate the bcrypt hash
-# in-database, compatible with the backend (x/crypto/bcrypt). The running process
-# reads that version only at startup, so ARTEX must be restarted after a reset.
+# The account is ARTEX; its password is stored as a bcrypt hash in the
+# password_hash column of its row in the users table (migration 0029), which is
+# what login reads. The same transaction also writes the hash to the
+# auth.password_hash key of the settings table, which this release no longer
+# reads: a release rolled back to before the users table reads only that key,
+# and would otherwise accept the password it had before this reset. The same
+# transaction increments auth.password_version and revokes the account's
+# sessions. On a database from before migration 0029 (no users table yet) only
+# the setting and the version are written. This script uses pgcrypto to generate
+# the bcrypt hash in-database, compatible with the backend (x/crypto/bcrypt). The
+# running process reads that version only at startup, so ARTEX must be restarted
+# after a reset.
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
@@ -157,11 +164,14 @@ INSERT INTO settings(key, value)
 VALUES ('$VERSION_KEY', '1')
 ON CONFLICT (key) DO UPDATE
 SET value = (settings.value::bigint + 1)::text, updated_at = now();
--- Sign out every session of the account (#790). Skipped on a database that
--- has no user_sessions table yet (before migration 0029).
+-- Put the same hash on the ARTEX user, which login reads, and sign out every
+-- session of the account (#790). Skipped on a database that has no users and
+-- user_sessions tables yet (before migration 0029).
 DO \$\$
 BEGIN
   IF to_regclass('user_sessions') IS NOT NULL THEN
+    UPDATE users SET password_hash = (SELECT value FROM settings WHERE key = '$PASS_KEY'), updated_at = now()
+    WHERE lower(username) = 'artex';
     UPDATE user_sessions SET revoked_at = now()
     WHERE revoked_at IS NULL
       AND user_id IN (SELECT id FROM users WHERE lower(username) = 'artex');

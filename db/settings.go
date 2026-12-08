@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 )
@@ -70,77 +71,82 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 	return n > 0, nil
 }
 
-// RotatePassword stores hash and increments the monotonic version in one
-// transaction. A failure leaves both rows unchanged. The returned version is
-// the value new sessions must carry. When revokeUser is set, every session of
-// that user is revoked in the same transaction.
-func (d *DB) RotatePassword(hashKey, hash, versionKey, revokeUser string) (int64, error) {
+// RotatePassword stores hash as the password of user username (any letter
+// case) and increments the monotonic version in one transaction. A failure
+// leaves everything unchanged. The returned version is the value new sessions
+// must carry. Every session of that user is revoked in the same transaction.
+//
+// mirrorKey, when set, also writes hash to that setting. The login that
+// predates the users table read auth.password_hash; a release rolled back to
+// that one reads it again, so the ARTEX password must not go stale there. No
+// current code reads the setting. Pass "" for any other user.
+func (d *DB) RotatePassword(username, hash, versionKey, mirrorKey string) (int64, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	sealed, err := sealSetting(hashKey, hash)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, hashKey, sealed); err != nil {
-		return 0, err
-	}
-	var raw string
-	if err := tx.QueryRow(`
-INSERT INTO settings(key, value) VALUES ($1, '1')
-ON CONFLICT (key) DO UPDATE
-SET value = (settings.value::bigint + 1)::text, updated_at = now()
-RETURNING value`, versionKey).Scan(&raw); err != nil {
-		return 0, err
-	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	if err := revokeSessionsOf(tx, revokeUser); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return n, nil
+	return commitPasswordTx(tx, username, hash, versionKey, mirrorKey)
 }
 
-// InsertPassword writes the hash only when that key is absent, and in the same
-// transaction sets the version to 1, or to the stored version plus one when a
-// version row is left from an earlier password (its hash was removed, for
-// example by hand to run the first-time setup again). The version never goes
-// back, so a token bound to an earlier password, which may have no session
-// row to revoke, is not accepted again. inserted is false when the hash
-// already exists; the version row is then left as it was. When revokeUser is
-// set and the hash is written, every session of that user is revoked in the
-// same transaction.
-func (d *DB) InsertPassword(hashKey, hash, versionKey, revokeUser string) (version int64, inserted bool, err error) {
+// InsertPassword sets the password of user username only while it has none,
+// and in the same transaction sets the version to 1, or to the stored version
+// plus one when a version row is left from an earlier password (for example
+// the hash was cleared by hand to run the first-time setup again). The
+// version never goes back, so a token bound to an earlier password, which may
+// have no session row to revoke, is not accepted again. inserted is false when
+// the user already has a password; nothing is written then. The user row is
+// locked, so of two concurrent calls only one inserts. mirrorKey is as for
+// RotatePassword. The user's sessions are revoked in the same transaction.
+func (d *DB) InsertPassword(username, hash, versionKey, mirrorKey string) (version int64, inserted bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	sealed, err := sealSetting(hashKey, hash)
-	if err != nil {
+	var unset bool
+	err = tx.QueryRow(`SELECT password_hash IS NULL FROM users WHERE lower(username)=lower($1) FOR UPDATE`, username).Scan(&unset)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, errUserNotFound(username)
+	}
+	if err != nil || !unset {
 		return 0, false, err
 	}
-	res, err := tx.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO NOTHING`, hashKey, sealed)
+	version, err = commitPasswordTx(tx, username, hash, versionKey, mirrorKey)
+	return version, err == nil, err
+}
+
+// errUserNotFound is the error of a password write for a user that has no
+// row in users; nothing was written.
+func errUserNotFound(username string) error {
+	return fmt.Errorf("user %q does not exist", username)
+}
+
+// commitPasswordTx writes the password of the user in tx, mirrors the hash,
+// increments the version, revokes the user's sessions and commits. It returns
+// the new version, or errUserNotFound when there is no such user.
+func commitPasswordTx(tx *sql.Tx, username, hash, versionKey, mirrorKey string) (int64, error) {
+	res, err := tx.Exec(`UPDATE users SET password_hash=$2, updated_at=now() WHERE lower(username)=lower($1)`, username, hash)
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	if n == 0 {
-		return 0, false, nil
+		return 0, errUserNotFound(username)
+	}
+	if mirrorKey != "" {
+		sealed, err := sealSetting(mirrorKey, hash)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`
+INSERT INTO settings(key, value) VALUES ($1, $2)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, mirrorKey, sealed); err != nil {
+			return 0, err
+		}
 	}
 	var raw string
 	if err := tx.QueryRow(`
@@ -148,19 +154,16 @@ INSERT INTO settings(key, value) VALUES ($1, '1')
 ON CONFLICT (key) DO UPDATE
 SET value = (settings.value::bigint + 1)::text, updated_at = now()
 RETURNING value`, versionKey).Scan(&raw); err != nil {
-		return 0, false, err
+		return 0, err
 	}
-	version, err = strconv.ParseInt(raw, 10, 64)
+	version, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
-	if err := revokeSessionsOf(tx, revokeUser); err != nil {
-		return 0, false, err
+	if err := revokeSessionsOf(tx, username); err != nil {
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, false, err
-	}
-	return version, true, nil
+	return version, tx.Commit()
 }
 
 // revokeSessionsOf revokes every active session of username (any letter

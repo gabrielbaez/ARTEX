@@ -32,10 +32,9 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 // the pattern that would serve the request:
 //   - no recorded permission: 403, so a route added with a plain HandleFunc
 //     call is denied instead of served;
-//   - perm.Authenticated: 401 without a valid session. requireAuth exempts
-//     paths by prefix (/api/auth/...), and a wildcard pattern such as
-//     "GET /api/{kind}/items" also matches /api/auth/items; this check keeps
-//     such a route behind a session.
+//   - perm.Authenticated: 401 without a valid session. requireAuth has already
+//     checked it and left the principal in the context; the check is repeated
+//     only when it is missing, as when this handler runs without requireAuth.
 //
 // Requests that match no pattern (404, 405) go to the mux unchanged.
 func (s *Server) requirePerm(mux *apiMux) http.Handler {
@@ -44,7 +43,7 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 			switch p := mux.perms[pattern]; p {
 			case perm.Public:
 			case perm.Authenticated:
-				if !s.sessionOK(extractToken(r)) {
+				if _, ok := principalFrom(r.Context()); !ok && !s.sessionOK(extractToken(r)) {
 					writeErr(w, 401, "Unauthorized")
 					return
 				}
