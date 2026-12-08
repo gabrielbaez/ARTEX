@@ -49,7 +49,6 @@ import type {
 const T = (iso: string) => iso; // readability helper for timestamps
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
-export const ACTIVE_TASK = "t-acme-web";
 
 // The demo tracks explicit Off separately from the API's public task shape.
 export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
@@ -68,7 +67,6 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     last_activity: T("2026-11-14T03:58:22Z"),
     last_activity_unix: 1795233502,
     paused: false,
-    active: true,
     in_flight: 3,
     findings: { critical: 1, high: 2, medium: 1, low: 0 },
     stalled: false,
@@ -97,7 +95,6 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     last_activity: T("2026-11-14T03:40:10Z"),
     last_activity_unix: 1795232410,
     paused: false,
-    active: false,
     in_flight: 2,
     findings: { critical: 0, high: 1, medium: 1, low: 0 },
     stalled: false,
@@ -126,7 +123,6 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     last_activity: T("2026-11-11T18:40:10Z"),
     last_activity_unix: 1795027210,
     paused: true,
-    active: false,
     in_flight: 0,
     stalled: false,
     goals_total: 4,
@@ -156,7 +152,6 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     last_activity: T("2026-11-08T22:11:00Z"),
     last_activity_unix: 1794780660,
     paused: false,
-    active: false,
     in_flight: 0,
     stalled: false,
     goals_total: 3,
@@ -223,7 +218,7 @@ const grandTotal: TokenTotal = tasks.reduce(
 // ── Stats ──────────────────────────────────────────────────────────────────
 export function stats(
   taskId?: string,
-  state: { tasks?: readonly Task[]; findings?: readonly Finding[]; activeTask?: string } = {},
+  state: { tasks?: readonly Task[]; findings?: readonly Finding[] } = {},
 ): Stats & { active_task?: unknown } {
   const taskList = state.tasks ?? tasks;
   const findingList = state.findings ?? findings;
@@ -234,8 +229,8 @@ export function stats(
     roe_enabled: true,
     findings_confirmed: findingList.filter((f) => f.severity !== "low").length,
   };
-  const selectedTaskID = taskId ?? state.activeTask ?? ACTIVE_TASK;
-  const t = taskList.find((item) => item.id === selectedTaskID);
+  // Without a task this is the global view: no task's own fields.
+  const t = taskId ? taskList.find((item) => item.id === taskId) : undefined;
   if (!t) return base;
   return {
     ...base,

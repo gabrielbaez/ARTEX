@@ -744,7 +744,12 @@ function ExecView({
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
   // its own (conversation-scoped) fetcher instead.
   const getDetail = React.useCallback(
-    (seq: number) => (fetchDetail ? fetchDetail(seq) : api.activityDetail(seq, taskId).then((r) => r.detail ?? "")),
+    (seq: number) => {
+      if (fetchDetail) return fetchDetail(seq);
+      // A task transcript always has a task; there is no implicit "active" one to ask.
+      if (!taskId) return Promise.resolve("");
+      return api.activityDetail(seq, taskId).then((r) => r.detail ?? "");
+    },
     [fetchDetail, taskId],
   );
   return (

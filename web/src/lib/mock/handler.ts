@@ -250,7 +250,6 @@ const mockTaskScopes = new Map<string, TaskScopeRow[]>();
 type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "task_source_node_id">;
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
-let mockActiveTask = D.ACTIVE_TASK;
 
 function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
   return JSON.stringify([taskID, assetID]);
@@ -381,10 +380,6 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
     if (index >= 0) mockTasks.splice(index, 1);
     for (const asset of mockAssets) asset.task_ids = asset.task_ids.filter((id) => id !== numericTaskID);
     deleteMockTaskAssetSources(taskID);
-    if (mockActiveTask === taskID) {
-      mockActiveTask = mockTasks[0]?.id ?? "";
-      for (const item of mockTasks) item.active = item.id === mockActiveTask;
-    }
   }, 500);
   return archive;
 }
@@ -407,7 +402,6 @@ function mockRestoreArchive(archive: MockTaskArchive): void {
   setTimeout(() => {
     if (archive.state !== "restoring" && archive.state !== "restore_queued") return;
     const restored = structuredClone(archive.snapshot.task);
-    restored.active = false;
     restored.queued = false;
     if (!mockTasks.some((task) => task.id === restored.id)) mockTasks.push(restored);
     mockTaskAssetIDs.set(restored.id, archive.snapshot.numericTaskID);
@@ -1584,7 +1578,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
-    return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
+    return { tasks: mockTasks.map(publicMockTask) };
   }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
@@ -1615,7 +1609,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
-      active: true,
       in_flight: 0,
       findings: { critical: 0, high: 0, medium: 0, low: 0 },
       stalled: false,
@@ -1644,9 +1637,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         task_source_node_id: undefined,
       });
     }
-    for (const item of mockTasks) item.active = false;
     mockTasks.unshift(created);
-    mockActiveTask = id;
     return created;
   }
   if (path === "/task-categories" && m === "GET") return { categories: mockTaskCategorySnapshot() };
@@ -1831,11 +1822,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       }
     }
 
-    if (mockActiveTask === id) {
-      const nextActive = mockTasks[0]?.id ?? "";
-      mockActiveTask = nextActive;
-      for (const item of mockTasks) item.active = item.id === nextActive;
-    }
     return {
       deleted: id,
       assets_deleted: b.delete_assets ? 1 : 0,
@@ -1936,14 +1922,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "tasks" && seg[2] === "chat" && seg[3] === "status") return { running: false };
   if (seg[0] === "tasks" && seg[2] === "chat" && seg[3] === "stop") return { status: "stopped" };
-  if (path === "/active") {
-    const id = String(b.id ?? mockActiveTask);
-    if (mockTasks.some((item) => item.id === id)) {
-      mockActiveTask = id;
-      for (const item of mockTasks) item.active = item.id === id;
-    }
-    return { active: mockActiveTask };
-  }
 
   // ── Coverage / coverage graph / asset links (per task) ──
   if (seg[0] === "tasks" && seg[2] === "coverage" && seg.length === 3) return D.coverage;
@@ -2060,7 +2038,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── stats ──
   if (path === "/stats") {
-    return D.stats(task, { tasks: mockTasks, findings: mockFindings, activeTask: mockActiveTask });
+    return D.stats(task, { tasks: mockTasks, findings: mockFindings });
   }
 
   // ── assets ──

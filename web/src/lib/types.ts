@@ -21,7 +21,6 @@ export interface Task {
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
   queued?: boolean;
-  active?: boolean;
   in_flight?: number;
   findings?: { critical: number; high: number; medium: number; low: number }; // registered vulnerability counts (bucketed by severity)
   last_activity?: string;
