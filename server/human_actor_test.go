@@ -65,15 +65,22 @@ func TestHumanHandlersAnswer503WhenTheSessionStoreIsDown(t *testing.T) {
 	}
 	store.err = errors.New("db down")
 	handlers := map[string]http.HandlerFunc{
-		"control":           s.control,
-		"createTask":        s.createTask,
-		"addGoal":           s.addGoal,
-		"editGoal":          s.editGoal,
-		"rerunIntent":       s.rerunIntent,
-		"rerunBlocked":      s.rerunBlocked,
-		"deepenFinding":     s.deepenFinding,
-		"chat":              s.chat,
-		"controlTasksBatch": s.controlTasksBatch,
+		"control":            s.control,
+		"createTask":         s.createTask,
+		"addGoal":            s.addGoal,
+		"editGoal":           s.editGoal,
+		"rerunIntent":        s.rerunIntent,
+		"rerunBlocked":       s.rerunBlocked,
+		"deepenFinding":      s.deepenFinding,
+		"chat":               s.chat,
+		"controlTasksBatch":  s.controlTasksBatch,
+		"controlIntent":      s.controlIntent,
+		"taskScopeAdd":       s.taskScopeAdd,
+		"taskScopeDelete":    s.taskScopeDelete,
+		"extendTaskHandler":  s.extendTaskHandler,
+		"updateTaskMetadata": s.updateTaskMetadata,
+		"retargetTask":       s.retargetTaskHandler,
+		"deleteTask":         s.pgDeleteTask,
 	}
 	for name, h := range handlers {
 		r := httptest.NewRequest("POST", "/x", strings.NewReader(`{}`))

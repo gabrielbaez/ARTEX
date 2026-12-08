@@ -1508,6 +1508,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 // worker is always stopped before state mutation/cleanup, preventing tool output
 // that arrives after the user action from recreating deleted blackboard records.
 func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -1544,7 +1548,7 @@ func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The reason is free text: it stays in the intent, not in this row.
-	s.recordAction(t, s.humanActor(r), "intent_"+req.Action, fmt.Sprintf("Intent #%d: %s", iid, req.Action), map[string]any{"intent_id": iid})
+	s.recordAction(t, by, "intent_"+req.Action, fmt.Sprintf("Intent #%d: %s", iid, req.Action), map[string]any{"intent_id": iid})
 	writeJSON(w, 200, result)
 }
 
@@ -2516,6 +2520,10 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -2541,11 +2549,15 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.recordAction(t, s.humanActor(r), "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
+	s.recordAction(t, by, "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
 	writeJSON(w, 200, ts)
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -2571,7 +2583,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
-	s.recordAction(t, s.humanActor(r), "scope_delete", fmt.Sprintf("Scope row #%d removed", scopeID), map[string]any{"scope_id": scopeID})
+	s.recordAction(t, by, "scope_delete", fmt.Sprintf("Scope row #%d removed", scopeID), map[string]any{"scope_id": scopeID})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -5152,6 +5164,10 @@ func atoiDefault(s string, d int) int {
 const maxExtendTaskSeconds = 3600
 
 func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	id := r.PathValue("id")
 	t, ok := s.m.Task(id)
 	if !ok {
@@ -5195,7 +5211,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 			Worker:  "system",
 			Kind:    "text",
 			Summary: fmt.Sprintf("Task timeout extended by +%ds (total budget=%ds)", req.Seconds, newTimeout),
-		}, s.humanActor(r)))
+		}, by))
 	}
 	var remS int64
 	if dlUnix > 0 {
