@@ -14,7 +14,7 @@ import (
 
 // Users, identity-provider links and sessions (migration 0029_users.sql).
 // Login, session checks and the ARTEX password use them (server/auth.go); the
-// identity-provider links are not used yet.
+// identity-provider links are written by ProvisionOIDCUser (identity.go).
 
 // User sources: the only values the users.source CHECK allows.
 const (
