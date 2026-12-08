@@ -57,6 +57,7 @@ and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
 ```bash
 scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
+scripts/backup.sh --with-keys           # also archive keys/secret.key and keys/jwt.key
 ```
 
 The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
@@ -67,8 +68,13 @@ gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
 ```
 
 Back up the key directory as well: without it, JWTs cannot be verified and sealed
-secrets cannot be decrypted. Keep it outside the database backup but under the same
-access controls.
+secrets (the single sign-on client secret among them) cannot be decrypted. Keep it
+outside the database backup but under the same access controls.
+`scripts/backup.sh --with-keys` writes `keys/secret.key` and `keys/jwt.key` to a
+separate `artex-keys-<ts>.tar.gz` (mode 0600, rotated like the others); it is opt-in so
+that a dump and its key do not land side by side by default. Move that archive off the
+host, away from the dumps. A key supplied by `ARTEX_SECRET_KEY` has no file: keep that
+value in your secret store.
 
 Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
 no down migrations. An older binary refuses to start against a database that has a
@@ -112,11 +118,10 @@ packages share a Postgres service and use suffixed per-package databases
 
 ## 6. Single sign-on (OpenID Connect)
 
-The sign-in core is in place; there is no way to switch it on yet. The admin API and
-the draft, test and activate steps arrive in a later phase, and no environment
-variable or flag activates it. Until then a provider row (`identity_providers`) can
-only be inserted by hand. Routes are gated by role (below), but nothing yet revokes the
-sessions issued by password, so do not activate one on a shared instance.
+A provider is configured, tested and activated through the admin API (draft, test
+connection, test sign-in, activate; see "Single sign-on: activation and recovery"
+below), and recovered from on the host. No environment variable or flag activates it.
+Routes are gated by role (below).
 
 What an active provider does:
 
@@ -138,9 +143,10 @@ What an active provider does:
   logged.
 - While a provider is active, every web password path (`/api/auth/login`, `/init`,
   `/change-password`) answers 403 for every account including ARTEX, `/api/auth/status`
-  reports `"mode":"oidc"`, and no setup token is printed. Recovery is host-side and
-  comes with the admin phase. Sessions already issued by password stay valid until
-  they expire or are revoked; the phase that activates a provider revokes them.
+  reports `"mode":"oidc"`, and no setup token is printed. There is no way back to
+  password sign-in from the web: recovery is on the host (below). Sessions already
+  issued stay valid until they expire or are revoked; activating a provider signs
+  nobody out.
 - Every request to the provider (discovery, token, keys) goes through the same URL guard
   as the model endpoints: https only, public addresses only, redirects stay on the
   origin. A provider on a private address needs its `host:port` in
@@ -202,6 +208,73 @@ is matched by the pair of the ID token's issuer and `sub`, never by email or use
 provider without it is refused as misconfigured. Session length and
 idle time come from `session_ttl_seconds` and `idle_ttl_seconds` (idle never below 5
 minutes).
+
+### Single sign-on: activation and recovery
+
+Every route below is admin only (`/api/admin/identity`). The client secret is written and
+never read back: no response, log line or audit event holds it. Every step is written to
+the identity audit log (`GET /api/admin/identity/audit`).
+
+1. **Draft.** `PUT /api/admin/identity/draft` with the issuer, client ID, client secret,
+   redirect URL (path exactly `/api/auth/oidc/callback`), scopes, groups claim, the
+   admin group (required: without it nobody could administer ARTEX after activation),
+   optional operator and approver groups and the two lifetimes. The first save is
+   `revision` 0; every save needs the revision you last saw (409 otherwise) and bumps it.
+   A draft started while a provider is active begins from it, secret included. An
+   empty or absent `client_secret` keeps the stored one. `GET /api/admin/identity`
+   shows both providers and the redirect URL to register at the provider.
+2. **Test connection.** `POST /api/admin/identity/draft/test` reads the discovery
+   document through the same URL guard as a sign-in and answers `{ok, reason, detail}`
+   with a fixed reason (`refused`, `unreachable`, `issuer_mismatch`, `endpoint`,
+   `discovery_failed`) and what to fix. It never repeats what the provider sent, and it
+   does not count as the test below.
+3. **Test sign-in.** `POST /api/admin/identity/draft/test-login {"revision": n}` returns
+   the provider URL (with `prompt=login`) to send the browser to. The callback runs a
+   real sign-in against the draft but creates nothing: no user, identity, role binding,
+   session or handoff code. It passes only when the account the provider returns
+   maps to the admin role, the draft is still at revision n and the admin who started
+   it still has a session; the browser lands on `/system/identity/?test=ok`, or
+   `?test=<reason>` (`not_admin`, `groups`, `stale`, `session`, `state`, `provider`,
+   `token`, `rate_limited`, `unavailable`). A pass is recorded on the draft for that
+   revision and that admin. Any later edit clears it.
+4. **Activate.** `POST /api/admin/identity/activate {"revision": n}` makes the draft the
+   active provider, replacing the active one, when it passed a test sign-in at revision
+   n **by the admin calling**; otherwise 409 and nothing changes. The swap and its
+   audit event are one transaction.
+
+**Activation signs nobody out.** It only closes the password paths: new password
+sign-ins, first-time setup and change-password are refused from that moment. Every
+existing session, the activating admin's and everyone else's, keeps working until it
+expires or is revoked. To put everyone onto the provider right away, revoke sessions
+in the users admin API (`POST /api/admin/users/<id>/revoke-sessions`, or disable the
+user), or run the recovery command below, which revokes all of them.
+
+**Recovery.** If the provider is down or misconfigured and nobody can sign in, run on the
+host. It is the only way back to password sign-in; the web has none:
+
+```bash
+docker compose exec artex /app/artex -identity-recover
+```
+
+(Without Docker: `artex -identity-recover` with the same database settings the server
+uses.) In one transaction it turns single sign-on off (the active provider becomes the
+draft, with its settings kept and its test cleared; any existing draft is replaced),
+signs every session out, makes sure the `ARTEX` account exists, is enabled and holds
+the admin, operator and approver roles, sets a new random password for it and records
+`identity.recovered` (actor `host-cli`) in the audit log. The password is printed once
+to the command's standard output and is stored nowhere in clear: copy it, sign in as
+`ARTEX` and change it. It also works in local mode, as a clean break-glass reset.
+The running server needs no restart to see single sign-on off. Like
+`reset-password.sh` and `rotate-secrets.sh` it increments `auth.password_version`: a
+server process started before it keeps the old value in memory, so restart it once
+afterwards (a session issued by the process before that restart then asks for a new
+sign-in). Fix the draft, test it and activate it again.
+
+`reset-password.sh` refuses to run while a provider is active and points here; use it
+only in local mode.
+
+Back up `keys/secret.key` and `keys/jwt.key` (`scripts/backup.sh --with-keys`, section 3):
+a restored database without `secret.key` cannot open the client secret.
 
 ## Rotating `jwt.key` and `secret.key`
 

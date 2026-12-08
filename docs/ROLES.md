@@ -23,8 +23,6 @@ The server enforces every rule below. The console hides or disables controls to 
 | Single sign-on (Okta) | Membership of the three configured Okta groups (admin, operator, approver group), read at each sign-in. A user in none of them is refused. | Next sign-in. A user removed from every group has their open sessions ended at their next sign-in attempt. Disable or revoke in ARTEX to cut access at once. |
 | Local (no SSO) | The `ARTEX` account holds Admin, Operator and Approver. | Always |
 
-Rows marked **(P4)** describe controls that arrive with the identity administration release.
-
 ## Privileges by area
 
 ✅ allowed · ❌ refused (403) · 👁 read only
@@ -47,6 +45,9 @@ Rows marked **(P4)** describe controls that arrive with the identity administrat
 | Companies and assets: browse; add, delete and re-attribute assets (assets do not grant egress) | ✅ | ✅ | ✅ |
 | **Traffic**: browse, search, replay | ✅ | ✅ | ✅ |
 | Traffic: delete all; rewrite rules; tamper hooks; browser-extension upload | ✅ | ❌ | ❌ |
+| **Single sign-on**: edit the draft provider, test its connection, test a sign-in, activate it; read the provider settings (the client secret is never shown) | ✅ | ❌ | ❌ |
+| **Users**: list, disable, enable, revoke sessions; read the identity audit log | ✅ | ❌ | ❌ |
+| **Host recovery** (`artex -identity-recover`): turns single sign-on off and resets the `ARTEX` password | outside the app: whoever can run a command on the host or in the container | | |
 | **Settings**, LLM providers and profiles, MCP servers, tools, notification channels, chat bridges, proxy pool, sync | ✅ | ❌ | ❌ |
 | Agents and skills: read | ✅ | ✅ | ✅ |
 | Agents and skills: create, edit, delete, triggers, visibility | ✅ | ❌ | ❌ |
@@ -63,16 +64,16 @@ R = Responsible (does it) · A = Accountable (owns the decision) · C = Consulte
 | Activity | Admin | Approver | Operator | Okta administrator |
 |---|---|---|---|---|
 | Configure and run the ARTEX installation (settings, LLM, MCP, tools, notifications) | **A/R** | I | I | |
-| Configure single sign-on and group mapping (P4) | **A/R** | I | I | C |
+| Configure, test and activate single sign-on and group mapping | **A/R** | I | I | C |
 | Grant or remove a person's access (Okta group membership) | A | I | I | **R** |
-| Cut a person's access at once (disable or revoke sessions, P4) | **A/R** | I | I | I |
+| Cut a person's access at once (disable the user or revoke their sessions) | **A/R** | I | I | I |
 | Create and run an engagement task or chat | I | C | **A/R** | |
 | Decide what a task may reach (scope, allow rules, intercept decisions) | I | **A/R** | C | |
 | Turn a task's target gate off | | **A/R** | C | |
 | Write global intercept rules and exemptions | **A/R** | C | I | |
 | Use the Auto agent to add MCP servers, tools or skills | **A/R** | | I | |
 | Review findings and reports | I | I | **A/R** | |
-| Host recovery when sign-in is broken (`artex -identity-recover`, P4) | **A/R** (host access) | I | I | C |
+| Host recovery when sign-in is broken (`artex -identity-recover`) | **A/R** (host access) | I | I | C |
 
 ## Other ways in
 
