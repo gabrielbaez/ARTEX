@@ -28,6 +28,7 @@ import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { useDecideGate } from "@/hooks/use-current-user";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
@@ -203,6 +204,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   const { detail, expanded } = state;
   const { pending, decided, statusError, retry } = state.approval;
   const deciding = state.requests.decide.pending;
+  const { canDecide, title: decideTitle } = useDecideGate();
   // Stable: ApprovalDetail reloads whenever onResolved changes.
   const onResolved = React.useCallback((decision: InterceptDecision) => dispatch({ type: "decided", decision }), []);
 
@@ -305,7 +307,8 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
             <Button
               size="sm"
               className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
+              disabled={deciding || !pendingId || !canDecide}
+              title={decideTitle}
               onClick={() => decide("allowed")}
             >
               <CheckIcon className="h-3 w-3" />
@@ -315,7 +318,8 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
               size="sm"
               variant="destructive"
               className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
+              disabled={deciding || !pendingId || !canDecide}
+              title={decideTitle}
               onClick={() => decide("denied")}
             >
               <XIcon className="h-3 w-3" />

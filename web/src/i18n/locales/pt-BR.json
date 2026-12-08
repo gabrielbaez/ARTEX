@@ -2869,5 +2869,7 @@
   "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
   "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
   "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
-  "You don't have permission": "Você não tem permissão"
+  "You don't have permission": "Você não tem permissão",
+  "Only approvers can decide": "Somente aprovadores podem decidir",
+  "Only admins can add rules": "Somente administradores podem adicionar regras"
 }

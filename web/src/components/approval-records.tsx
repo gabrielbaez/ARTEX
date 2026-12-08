@@ -36,6 +36,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useDecideGate, useHasRole } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
@@ -354,14 +355,21 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
 type Decide = (id: number, decision: "allowed" | "denied") => Promise<void>;
 
 function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; busy: boolean; decide: Decide }) {
+  const { canDecide, title } = useDecideGate();
   if (row.status !== "pending") return null;
   return (
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed")}>
+      <Button size="sm" disabled={busy || !canDecide} title={title} onClick={() => void decide(row.id, "allowed")}>
         <CheckIcon data-icon="inline-start" />
         {t("Allow")}
       </Button>
-      <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
+      <Button
+        size="sm"
+        variant="destructive"
+        disabled={busy || !canDecide}
+        title={title}
+        onClick={() => void decide(row.id, "denied")}
+      >
         <XIcon data-icon="inline-start" />
         {t("Deny")}
       </Button>
@@ -371,8 +379,10 @@ function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; bus
 
 // AlwaysAllowAction creates an argv allow rule from a pending Bash request.
 // The prefix comes from the server; the request itself stays pending.
+// It adds a standing rule for everyone, so it is an admin's action, not a decision.
 function AlwaysAllowAction({ id, prefix }: { id: number; prefix?: string }) {
   const [busy, setBusy] = React.useState(false);
+  const isAdmin = useHasRole("admin");
   async function create() {
     setBusy(true);
     try {
@@ -390,7 +400,14 @@ function AlwaysAllowAction({ id, prefix }: { id: number; prefix?: string }) {
   }
   return (
     <div className="flex flex-col gap-1">
-      <Button size="sm" variant="outline" className="self-start" disabled={busy} onClick={() => void create()}>
+      <Button
+        size="sm"
+        variant="outline"
+        className="self-start"
+        disabled={busy || !isAdmin}
+        title={isAdmin ? undefined : t("Only admins can add rules")}
+        onClick={() => void create()}
+      >
         {prefix ? t('Always allow "{prefix} *"', { prefix }) : t("Always allow")}
       </Button>
       <p className="text-muted-foreground text-xs">
@@ -887,6 +904,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const refreshing = list.loading;
   const { history: error, pending: pendingError } = state.errors;
   const deciding = state.requests.decide.pending;
+  const { canDecide, title: decideTitle } = useDecideGate();
   const selected = state.selection;
   const { decision: batchDecision, errors: batchErrors } = batch;
   const request = React.useRef(0);
@@ -1201,7 +1219,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
-                disabled={deciding || !selectedRows.length}
+                disabled={deciding || !canDecide || !selectedRows.length}
+                title={decideTitle}
                 onClick={() => dispatch({ type: "batchChanged", patch: { decision: "allowed" } })}
               >
                 <CheckIcon data-icon="inline-start" />
@@ -1210,7 +1229,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
               <Button
                 size="sm"
                 variant="destructive"
-                disabled={deciding || !selectedRows.length}
+                disabled={deciding || !canDecide || !selectedRows.length}
+                title={decideTitle}
                 onClick={() => dispatch({ type: "batchChanged", patch: { decision: "denied" } })}
               >
                 <XIcon data-icon="inline-start" />

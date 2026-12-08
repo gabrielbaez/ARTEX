@@ -28,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { useDecideGate } from "@/hooks/use-current-user";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
@@ -117,6 +118,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { rows: scope } = state.scope;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
   const { kind: scopeKind, value: scopeValueInput } = state.scope.form;
+  // Adding scope approves worker egress, which is an approver's decision.
+  const { canDecide, title: decideTitle } = useDecideGate();
   // Goal management: goal list + add form + inline edit state.
   const { items: goals } = state.goals;
   const { pending: goalBusy, error: goalErr } = state.requests.goals;
@@ -850,12 +853,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") void addScope();
               }}
-              disabled={scopeBusy}
+              disabled={scopeBusy || !canDecide}
+              title={decideTitle}
             />
             <Button
               size="sm"
               variant="outline"
-              disabled={scopeBusy || !scopeValueInput.trim()}
+              disabled={scopeBusy || !canDecide || !scopeValueInput.trim()}
+              title={decideTitle}
               onClick={() => void addScope()}
             >
               <PlusIcon className="size-3.5" /> {t("Add")}
@@ -1215,6 +1220,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const { pending: busy, error: err } = state.requests.save;
   const { action: newAction, kind: newKind, pattern: newPattern, note: newNote } = state.form;
   const { id: editId, action: editAction, kind: editKind, pattern: editPattern, note: editNote } = state.editor;
+  // Switching the gate off and adding or enabling an allow rule widen what the task may reach: approvers only.
+  const { canDecide, title: decideTitle } = useDecideGate();
   // The gate is its own read and its own write, so it keeps local state beside the reducer.
   // targetGate is undefined until the task row is read, so the switch never shows a guessed state.
   const [targetGate, setTargetGate] = React.useState<boolean | undefined>(undefined);
@@ -1378,7 +1385,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             id={`task-target-gate-${taskId}`}
             aria-describedby={`task-target-gate-note-${taskId}`}
             checked={targetGate === true}
-            disabled={gateBusy || targetGate === undefined || taskFinished}
+            disabled={gateBusy || targetGate === undefined || taskFinished || (targetGate === true && !canDecide)}
+            title={targetGate === true ? decideTitle : undefined}
             onCheckedChange={(checked) => void toggleTargetGate(checked)}
           />
           <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
@@ -1431,7 +1439,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             onChange={(e) => dispatch({ type: "formChanged", patch: { action: e.target.value as "block" | "allow" } })}
           >
             <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
-            <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+            <NativeSelectOption value="allow" disabled={!canDecide}>
+              {t("Allow")}
+            </NativeSelectOption>
           </NativeSelect>
           <NativeSelect
             size="sm"
@@ -1461,7 +1471,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             onChange={(e) => dispatch({ type: "formChanged", patch: { note: e.target.value } })}
             disabled={busy}
           />
-          <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => void add()}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || !newPattern.trim() || (newAction === "allow" && !canDecide)}
+            title={newAction === "allow" ? decideTitle : undefined}
+            onClick={() => void add()}
+          >
             <PlusIcon className="size-3.5" /> {t("Add")}
           </Button>
           {err && <span className="text-xs text-red-500">{err}</span>}
@@ -1480,7 +1496,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     }
                   >
                     <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
-                    <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+                    <NativeSelectOption value="allow" disabled={!canDecide}>
+                      {t("Allow")}
+                    </NativeSelectOption>
                   </NativeSelect>
                   <NativeSelect
                     size="sm"
@@ -1517,7 +1535,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
-                    disabled={busy || !editPattern.trim()}
+                    disabled={busy || !editPattern.trim() || (editAction === "allow" && !canDecide)}
+                    title={editAction === "allow" ? decideTitle : undefined}
                     onClick={() => void saveEdit(r)}
                   >
                     <CheckIcon className="size-3.5 text-emerald-500" />
@@ -1548,7 +1567,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   {r.note && (
                     <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
                   )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
+                  <Switch
+                    checked={r.enabled}
+                    disabled={r.action === "allow" && !r.enabled && !canDecide}
+                    title={r.action === "allow" && !r.enabled ? decideTitle : undefined}
+                    onCheckedChange={() => void toggle(r)}
+                  />
                   <Button
                     size="sm"
                     variant="ghost"

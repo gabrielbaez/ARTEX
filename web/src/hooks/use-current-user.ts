@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth, type CurrentUser, hasRole, type Role } from "@/lib/auth";
 
@@ -53,4 +54,14 @@ export function useCurrentUser(): CurrentUser | null {
 // flashing on.
 export function useHasRole(role: Role): boolean {
   return hasRole(useCurrentUser(), role);
+}
+
+// useDecideGate is the gate on every control that grants a worker egress: the
+// approve and deny buttons, and the edits that approve scope or switch the
+// target gate off. canDecide is whether the user is an approver; title is what
+// a control disabled for them says, and undefined when it is enabled. The
+// server refuses everyone else, so this only spares the click.
+export function useDecideGate(): { canDecide: boolean; title: string | undefined } {
+  const canDecide = useHasRole("approver");
+  return { canDecide, title: canDecide ? undefined : t("Only approvers can decide") };
 }
