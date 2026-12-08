@@ -120,6 +120,11 @@ func (s *Server) pgCreateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// A template's allow rules are copied into the tasks started from it, so
+	// adding one is the approver's decision it is on a task.
+	if hasAllowRule(req.InterceptRules) && !s.requireRole(w, r, db.RoleApprover) {
+		return
+	}
 	rules, err := buildTaskInterceptRules(req.InterceptRules)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid intercept/allow rule: "+err.Error())
@@ -170,6 +175,9 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		patch.CategoryID = req.CategoryID
 	}
 	if rulesPresent {
+		if hasAllowRule(req.InterceptRules) && !s.requireRole(w, r, db.RoleApprover) {
+			return
+		}
 		rules, err := buildTaskInterceptRules(req.InterceptRules)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid intercept/allow rules: "+err.Error())

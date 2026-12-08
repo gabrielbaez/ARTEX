@@ -103,6 +103,9 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "agent not found")
 		return
 	}
+	if !s.requireAgentRun(w, r, pg, req.AgentKey) {
+		return
+	}
 	if req.LLMProfileID != nil {
 		if _, ok := s.loadProfileConfig(*req.LLMProfileID); !ok {
 			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (no API key for the key-requiring formats)")
@@ -187,6 +190,13 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Title == nil && req.Pinned == nil && req.TargetGate == nil {
 		writeErr(w, 400, "Provide at least title, pinned or target_gate")
+		return
+	}
+	// Switching the target gate off lets the conversation reach what the gate
+	// would hold for approval, so it is an approver's decision. Any false needs
+	// it, not only a true to false change, so a racing switch-on cannot be undone
+	// by an operator. Switching it on stays open.
+	if req.TargetGate != nil && !*req.TargetGate && !s.requireRole(w, r, db.RoleApprover) {
 		return
 	}
 	if req.Title != nil {
@@ -414,7 +424,7 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 // in-flight turn per conversation.
 func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Request) {
 	pg, c, ok := s.convByID(w, r)
-	if !ok {
+	if !ok || !s.requireAgentRun(w, r, pg, c.AgentKey) {
 		return
 	}
 	var req struct {

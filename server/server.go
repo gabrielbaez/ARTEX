@@ -2003,6 +2003,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
+	// Allow rules, and opting a scoped task out of the target gate (which is on
+	// by default for it), grant egress: an approver's decision. Block rules,
+	// attaching companies (an approver approved them) and an unscoped task
+	// without the gate (its default) stay open to operators.
+	scoped := len(req.CompanyIDs) > 0 || len(req.InterceptRules) > 0
+	if (hasAllowRule(req.InterceptRules) || (scoped && req.TargetGate != nil && !*req.TargetGate)) &&
+		!s.requireRole(w, r, db.RoleApprover) {
+		return
+	}
 	if strings.TrimSpace(req.Description) == "" {
 		req.Description = "Unnamed task"
 	}
@@ -4724,6 +4733,10 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	// The main agent can be bound to platform tools, which only an admin may use over HTTP.
+	if s.m.pg != nil && !s.requireAgentRun(w, r, s.m.pg, "mainagent") {
+		return
+	}
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "no active task")

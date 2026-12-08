@@ -99,6 +99,9 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if req.Action == "allow" && !s.requireRole(w, r, db.RoleApprover) {
+		return
+	}
 	rule, err := pg.Assets().CreateTaskInterceptRule(taskID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -129,6 +132,9 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 	}
 	if err := validateTaskInterceptRuleReq(&req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.Action == "allow" && !s.requireRole(w, r, db.RoleApprover) {
 		return
 	}
 	rule, err := pg.Assets().UpdateTaskInterceptRule(taskID, ruleID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
@@ -183,6 +189,18 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if req.Enabled {
+		rules, err := pg.Assets().ListTaskInterceptRules(taskID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		for _, rule := range rules {
+			if rule.ID == ruleID && rule.Action == "allow" && !s.requireRole(w, r, db.RoleApprover) {
+				return
+			}
+		}
 	}
 	if err := pg.Assets().ToggleTaskInterceptRule(taskID, ruleID, req.Enabled); err != nil {
 		writeErr(w, 500, err.Error())

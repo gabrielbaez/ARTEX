@@ -160,6 +160,23 @@ checks it on every request, the console only hides what would be refused):
   reads, workspace, a task's own credentials). A user with no role gets 403 on
   everything except `/api/auth/me` and `/api/auth/logout`.
 
+Two rules need a role beyond what the route says, because the route itself is open to
+operators:
+
+- Egress is the approver's decision on every path. Adding an allow rule (a task's own
+  rules, task creation, task templates), switching the target gate off (a task or a
+  chat; a task with companies or rules has it on by default, so opting it out counts),
+  and everything in the `approver` list above need the approver role. Block rules,
+  switching the gate on and attaching companies an approver already approved stay open
+  to operators. A template with allow rules can only be started by an approver.
+- An agent bound to a platform tool (`create_mcp`, `update_mcp`, `create_custom_tool`,
+  `update_custom_tool`, `create_skill`, `update_skill_file`, `delete_assets_by_host`;
+  the Auto agent has them by default) does what only an admin may do over HTTP, so
+  only an admin creates a conversation with it or sends it a message, checked at every
+  message. Unbind those tools from an agent to open it to operators. Agents that run
+  from a trigger are chosen by the admin who configures the trigger, so this rule does
+  not apply to them.
+
 A role change reaches an open session within two seconds, and at once for the user's
 next sign-in.
 
