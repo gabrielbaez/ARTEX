@@ -201,20 +201,25 @@ const (
 // the issued-at second cannot leave the older token valid.
 type sessionClaims struct {
 	Pwd int64 `json:"pwd"`
+	// Idle is how many seconds the session may go unused before it ends; zero
+	// (absent) means no limit. Only single sign-on sessions carry it.
+	Idle int64 `json:"idle,omitempty"`
 	jwt.RegisteredClaims
 }
 
 // signSessionJWT issues an HS256 token for the user with id userID (the
 // subject, as a decimal string), bound to a password version and to the
-// session row jti, expiring at exp. Only issueSession calls it, after creating
-// that row. A token without a jti is refused here, so no new token can skip
-// the session row.
-func signSessionJWT(key []byte, version, userID int64, jti string, exp time.Time) (string, error) {
+// session row jti, expiring at exp, and ending after idle without use when
+// idle is not zero. Only issueSession calls it, after creating that row. A
+// token without a jti is refused here, so no new token can skip the session
+// row.
+func signSessionJWT(key []byte, version, userID int64, jti string, exp time.Time, idle time.Duration) (string, error) {
 	if jti == "" || userID <= 0 {
 		return "", errors.New("session token without a session id or user")
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
-		Pwd: version,
+		Pwd:  version,
+		Idle: int64(idle / time.Second),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
@@ -318,7 +323,7 @@ func (s *Server) checkSession(token string) (*Principal, error) {
 	if claims.ID == "" {
 		return s.legacyPrincipal(claims)
 	}
-	u, active, err := s.sessionActive(claims.ID)
+	u, active, err := s.sessionActive(claims.ID, time.Duration(claims.Idle)*time.Second)
 	if err != nil || !active {
 		return nil, err
 	}
@@ -408,13 +413,16 @@ type sessionUser struct {
 
 // sessionActive reports whether the session row id exists, is not revoked,
 // has not expired and its user is not disabled, and returns that user. Any
-// store error rejects the session. A row found active is trusted for
+// store error rejects the session. A session with an idle limit (idle > 0,
+// from the token) also ends when its last_seen_at is older than that; use is
+// recorded only as below, so a limit must be well above sessionTouchInterval
+// (oidcMinIdle). A row found active is trusted for
 // sessionRecheck without another read (sessionCache), so a streaming handler
 // that checks its token on every event does not read the table on every
 // event. The use is recorded in last_seen_at at most once per
 // sessionTouchInterval per session and process, roughly: an entry dropped
 // from the bounded cache or by revokedAll is touched again early.
-func (s *Server) sessionActive(id string) (sessionUser, bool, error) {
+func (s *Server) sessionActive(id string, idle time.Duration) (sessionUser, bool, error) {
 	store := s.sessionStore()
 	if store == nil {
 		return sessionUser{}, false, errNoSessionStore
@@ -429,7 +437,7 @@ func (s *Server) sessionActive(id string) (sessionUser, bool, error) {
 		logSessionStoreError("session lookup", err)
 		return sessionUser{}, false, err
 	}
-	if sess == nil || !sess.Active(now) {
+	if sess == nil || !sess.Active(now) || (idle > 0 && now.Sub(sess.LastSeenAt) > idle) {
 		return sessionUser{}, false, nil
 	}
 	if s.sessCache.touchDue(id, now) {
@@ -659,7 +667,10 @@ func newSessionID() (string, error) {
 // with the token. Expired rows are deleted here too: login is rare and rate
 // limited, so this keeps the table small without a background job; a failed
 // delete is logged and login goes on, and so does a failed last_login_at write.
-func (s *Server) issueSession(r *http.Request, version int64, u *db.User) (string, error) {
+// The session lives ttl and ends after idle without use when idle is not zero:
+// password sessions pass jwtTTL and 0, single sign-on sessions take both from
+// the identity provider.
+func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, idle time.Duration) (string, error) {
 	store := s.sessionStore()
 	if store == nil {
 		return "", errNoSessionStore
@@ -675,7 +686,7 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User) (strin
 		return "", err
 	}
 	// NumericDate keeps whole seconds; the row gets the same instant.
-	exp := time.Now().Add(jwtTTL).Truncate(time.Second)
+	exp := time.Now().Add(ttl).Truncate(time.Second)
 	if _, err := store.CreateSession(jti, u.ID, exp, sessionUserAgent(r), clientIP(r, s.trustedProxies)); err != nil {
 		// db.ErrUserDisabled covers a missing user too; the user was read
 		// just above, so here it means disabled (or deleted) since then.
@@ -688,7 +699,7 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User) (strin
 		logSessionStoreError("recording the last login", err)
 	}
 	// The only call of signSessionJWT: the row exists before the token.
-	return signSessionJWT(s.jwtKey, version, u.ID, jti, exp)
+	return signSessionJWT(s.jwtKey, version, u.ID, jti, exp, idle)
 }
 
 var errAccountDisabled = errors.New("account is disabled")
@@ -863,10 +874,12 @@ func (s *Server) requireAuth(mux *apiMux, h http.Handler) http.Handler {
 	})
 }
 
-// GET /api/auth/status — reports whether the admin password has been initialised.
+// GET /api/auth/status — reports whether the admin password has been initialised
+// and the sign-in mode: "oidc" while single sign-on is active, else "local".
 // A read failure must answer 503, not initialized:false: on initialized:false the
 // frontend ships the user to /setup to set a password (login/page.tsx); wrapping a
 // database outage in a 200 pushes the user toward overwriting the existing password.
+// The same goes for the mode: a failed read is never reported as "local".
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -877,7 +890,51 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"initialized": u != nil && u.PasswordHash != ""})
+	sso, err := s.ssoActive()
+	if err != nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	mode := "local"
+	if sso {
+		mode = "oidc"
+	}
+	writeJSON(w, 200, map[string]any{"initialized": u != nil && u.PasswordHash != "", "mode": mode})
+}
+
+// ssoActive reports whether single sign-on is active (db.HasActiveProvider),
+// which is false without PostgreSQL: there is no provider store then. It does
+// not open the provider's client secret, so a secret that cannot be opened
+// leaves it true. A failed read is logged and returned; callers never treat it
+// as "not active".
+func (s *Server) ssoActive() (bool, error) {
+	if s.m == nil || s.m.pg == nil {
+		return false, nil
+	}
+	on, err := s.m.pg.HasActiveProvider()
+	if err != nil {
+		logSessionStoreError("identity provider lookup", err)
+	}
+	return on, err
+}
+
+// errPasswordClosed answers every web password path while single sign-on is
+// active. There is no break-glass web login: recovery is on the host.
+const errPasswordClosed = "Password sign-in is disabled while single sign-on is active"
+
+// passwordClosed answers 403 and reports true while single sign-on is active,
+// 503 and true when that cannot be read (a failed read never opens a password
+// path), and reports false in local mode (see ssoActive).
+func (s *Server) passwordClosed(w http.ResponseWriter) bool {
+	sso, err := s.ssoActive()
+	if err != nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return true
+	}
+	if sso {
+		writeErr(w, 403, errPasswordClosed)
+	}
+	return sso
 }
 
 // migrateAuthPassword runs at every start, before initSetupToken, but moves
@@ -922,6 +979,13 @@ var setupTokenOut io.Writer = os.Stderr
 // sink keeps every line for /api/logs and persists it.
 func (s *Server) initSetupToken() {
 	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	// While single sign-on is active no password can be set from the web, so
+	// there is no token to print even if the ARTEX hash is NULL. A state that
+	// cannot be read issues none either.
+	if sso, err := s.ssoActive(); err != nil || sso {
+		log.Printf("[auth] single sign-on is active or cannot be read; not issuing a setup token")
 		return
 	}
 	var err error
@@ -1011,7 +1075,7 @@ func (s *Server) checkSetupToken(got string) bool {
 // rejected if already set. Requires the setup token from the server log.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
-	if pg == nil {
+	if pg == nil || s.passwordClosed(w) {
 		return
 	}
 	u, err := pg.GetUserByUsername(artexUsername)
@@ -1070,7 +1134,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	s.setupMu.Unlock()
 	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
-	tok, err := s.issueSession(r, version, u)
+	tok, err := s.issueSession(r, version, u, jwtTTL, 0)
 	if err != nil {
 		issueSessionFailed(w, err)
 		return
@@ -1095,6 +1159,11 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if p == nil {
 		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	// After the session check: a request without a session is still a 401, and
+	// a store that fails is still a 503, whatever the sign-in mode.
+	if s.passwordClosed(w) {
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
@@ -1193,7 +1262,8 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/auth/me — who the request's session belongs to, read from the
 // users table (not from the token), so a renamed or disabled user is seen
-// within sessionRecheck. The password hash is never part of it.
+// within sessionRecheck, with the user's role bindings. The password hash is
+// never part of it.
 func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
 	p, err := s.requestPrincipal(r)
 	if err != nil {
@@ -1219,10 +1289,36 @@ func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	roles := []roleJSON{}
+	if rs, ok := store.(roleLister); ok {
+		bindings, err := rs.ListRoles(u.ID)
+		if err != nil {
+			logSessionStoreError("role lookup", err)
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		for _, b := range bindings {
+			roles = append(roles, roleJSON{Role: b.Role, CompanyID: b.CompanyID, Source: b.Source})
+		}
+	}
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "display_name": u.DisplayName,
-		"email": u.Email, "source": u.Source, "is_break_glass": u.IsBreakGlass,
+		"email": u.Email, "source": u.Source, "is_break_glass": u.IsBreakGlass, "roles": roles,
 	})
+}
+
+// roleLister is the part of *db.DB that lists a user's role bindings. The
+// session store of a test that runs without PostgreSQL has none.
+type roleLister interface {
+	ListRoles(userID int64) ([]db.RoleBinding, error)
+}
+
+// roleJSON is one role binding as /api/auth/me shows it; a null company_id is
+// a global role.
+type roleJSON struct {
+	Role      string `json:"role"`
+	CompanyID *int64 `json:"company_id"`
+	Source    string `json:"source"`
 }
 
 // passwordChangeWait records one authenticated change-password attempt against
@@ -1245,6 +1341,19 @@ func (s *Server) passwordChangeReset(r *http.Request) {
 	s.pwdLimit.reset(pwdLimitTokenPrefix + extractToken(r))
 }
 
+// sessionVersion returns the password version a new session is bound to. A
+// version that could not be read is read again here, and ok is false when that
+// fails too: no session is issued then.
+func (s *Server) sessionVersion() (version int64, ok bool) {
+	if s.pwdState.Load() == pwdUnreadable {
+		s.loadPasswordVersion()
+	}
+	if s.pwdState.Load() == pwdUnreadable {
+		return 0, false
+	}
+	return s.pwdVersion.Load(), true
+}
+
 // dummyBcryptHash (cost 10, as the hashes ARTEX writes) is what login compares
 // the password with when the user does not exist, is disabled or has no
 // password, so those attempts take as long as a wrong password and the reply
@@ -1261,6 +1370,9 @@ const dummyBcryptHash = "$2a$10$05/BfXCrdVj1uVazgZ0ufup48YWgCzzjVU/LkjctH/kOd4VI
 // right password gets 403; one who does not, the same reply as any wrong
 // password.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
+	if s.passwordClosed(w) {
+		return
+	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
@@ -1285,14 +1397,11 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	// after the hash read also applies a new version, so a login that
 	// matched the old password gets a token at the old version, which is
 	// rejected, and never one at the new version.
-	if s.pwdState.Load() == pwdUnreadable {
-		s.loadPasswordVersion()
-	}
-	if s.pwdState.Load() == pwdUnreadable {
+	version, ok := s.sessionVersion()
+	if !ok {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	version := s.pwdVersion.Load()
 	var u *db.User
 	if !strings.ContainsRune(req.Username, 0) { // PostgreSQL text cannot hold a NUL
 		var err error
@@ -1311,7 +1420,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
-	tok, err := s.issueSession(r, version, u)
+	tok, err := s.issueSession(r, version, u, jwtTTL, 0)
 	if err != nil {
 		issueSessionFailed(w, err)
 		return

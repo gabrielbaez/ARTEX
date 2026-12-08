@@ -33,7 +33,7 @@ func signTestJWT(t *testing.T, method jwt.SigningMethod, key any, c sessionClaim
 // New tokens carry iss, aud and jti and are accepted; none is issued without a jti.
 func TestSignJWTSetsIssuerAndAudience(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	tok, err := signSessionJWT(key, 3, 42, "sid-1", time.Now().Add(time.Hour))
+	tok, err := signSessionJWT(key, 3, 42, "sid-1", time.Now().Add(time.Hour), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +47,10 @@ func TestSignJWTSetsIssuerAndAudience(t *testing.T) {
 	if claims.Subject != "42" {
 		t.Errorf("sub=%q, want the user id 42", claims.Subject)
 	}
-	if _, err := signSessionJWT(key, 3, 42, "", time.Now().Add(time.Hour)); err == nil {
+	if _, err := signSessionJWT(key, 3, 42, "", time.Now().Add(time.Hour), 0); err == nil {
 		t.Error("a token without a jti was issued")
 	}
-	if _, err := signSessionJWT(key, 3, 0, "sid-1", time.Now().Add(time.Hour)); err == nil {
+	if _, err := signSessionJWT(key, 3, 0, "sid-1", time.Now().Add(time.Hour), 0); err == nil {
 		t.Error("a token without a user was issued")
 	}
 	if !verifyJWT(tok, key, 3) {

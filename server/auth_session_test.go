@@ -311,7 +311,7 @@ func TestRevokedOrExpiredSessionIsRejected(t *testing.T) {
 
 	// A well-signed token whose jti has no row.
 	exp := time.Now().Add(time.Hour)
-	forged, err := signSessionJWT(s.jwtKey, s.pwdVersion.Load(), 1, "no-such-session", exp)
+	forged, err := signSessionJWT(s.jwtKey, s.pwdVersion.Load(), 1, "no-such-session", exp, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 func TestSessionStoreErrorFailsClosed(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 	if got := logoutStatus(s, tok); got != 503 {
 		t.Errorf("logout on store error: status %d, want 503", got)
 	}
-	if _, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user); err == nil {
+	if _, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0); err == nil {
 		t.Error("a session was issued while the store failed")
 	}
 	// No store at all: a jti token is rejected.
@@ -457,7 +457,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 func TestSessionReadsAndTouchesLimited(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func expireCacheEntries(s *Server) {
 func TestLogoutDuringCheckNotCached(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +572,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +739,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 func TestChangePasswordStoreErrorIs503(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, pwdLimit: newLoginLimiter(time.Now)}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +758,7 @@ func TestChangePasswordStoreErrorIs503(t *testing.T) {
 func TestStreamLogsStopsAfterLogout(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -910,7 +910,7 @@ func TestRequireAuthPassesPrincipal(t *testing.T) {
 	store := newMemSessions()
 	store.user = &db.User{ID: 7, Username: "alice", DisplayName: "Alice A."}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +947,7 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	cancel()
 	store := newMemSessions()
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1162,13 +1162,13 @@ func TestTokenMustNameTheSessionUser(t *testing.T) {
 	store := newMemSessions()
 	store.user = &db.User{ID: 7, Username: "alice"}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	good, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user)
+	good, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	jti := tokenJTI(t, s, good)
 	exp := time.Now().Add(time.Hour)
-	otherUser, err := signSessionJWT(s.jwtKey, 0, 8, jti, exp)
+	otherUser, err := signSessionJWT(s.jwtKey, 0, 8, jti, exp, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1380,6 +1380,11 @@ func TestMeReturnsTheSessionsUser(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
+	// This store lists no role bindings; the field is still an array, not null.
+	if roles, ok := got["roles"].([]any); !ok || len(roles) != 0 {
+		t.Errorf("roles = %v, want an empty array", got["roles"])
+	}
+	delete(got, "roles")
 	want := map[string]any{"id": float64(7), "username": "alice", "display_name": "Alice A.",
 		"email": email, "source": db.UserSourceLocal, "is_break_glass": false}
 	if !maps.Equal(got, want) {
@@ -1444,7 +1449,7 @@ func TestAuthResponsesAreNoStore(t *testing.T) {
 // tokenFor returns a token for a new session of user u.
 func tokenFor(t *testing.T, s *Server, u *db.User) string {
 	t.Helper()
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), s.pwdVersion.Load(), u)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), s.pwdVersion.Load(), u, jwtTTL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
