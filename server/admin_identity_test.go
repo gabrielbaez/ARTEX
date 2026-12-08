@@ -31,6 +31,7 @@ func newIdentityEnv(t *testing.T, active bool) *idEnv {
 	if !active {
 		e.exec(`DELETE FROM identity_providers`)
 	}
+	e.exec(`ALTER SEQUENCE ` + db.RevisionSeq + ` RESTART`) // the shared database's revisions start at 1 here
 	admin := roleUser(t, pg, "idadmin", db.RoleAdmin)
 	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM identity_providers`) })
 	return &idEnv{ssoEnv: e, pg: pg, admin: admin, tok: tokenFor(t, e.s, admin)}
@@ -849,17 +850,52 @@ func TestIdentityRedirectURLScheme(t *testing.T) {
 	}
 }
 
-// A sign-in under a provider replaced before its session row ends in an error and no session.
+// A callback whose provider is replaced between the code exchange and the
+// write changes nothing: the roles an operator-only user has are not raised to
+// the old provider's admin mapping, and no user, link or session is added.
 func TestOIDCCallbackProviderChangedBeforeSession(t *testing.T) {
 	e := newSSOEnv(t, true)
+	e.token(ssoClaims("sub-moved", "artex-ops")) // an operator, with a session
+	var userID int64
+	if err := e.s.m.pg.QueryRow(`SELECT user_id FROM user_identities WHERE subject='sub-moved'`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	roles := func() string {
+		rs, err := e.s.m.pg.ListRoles(userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(rs)
+	}
+	before, sessions, identities := roles(), e.sessions(), e.identities()
 	e.idp.behave(func(b *idpBehavior) {
 		b.onToken = func() { e.exec(`UPDATE identity_providers SET revision = revision + 1 WHERE state='active'`) }
 	})
-	wantSSOError(t, func() *httptest.ResponseRecorder {
-		cb, _, _ := e.signIn(ssoClaims("sub-moved", "artex-ops"))
-		return cb
-	}(), "unavailable")
-	if n := e.sessions(); n != 0 {
-		t.Errorf("%d sessions of a sign-in under a replaced provider, want none", n)
+	for _, c := range []map[string]any{
+		ssoClaims("sub-moved", "artex-admins"), // a known user, raised to admin
+		ssoClaims("sub-new", "artex-admins"),   // one the old provider would create
+		ssoClaims("sub-moved"),                 // one its groups now deny
+	} {
+		cb, _, _ := e.signIn(c)
+		wantSSOError(t, cb, "unavailable")
+	}
+	if got := roles(); got != before || e.sessions() != sessions || e.identities() != identities {
+		t.Errorf("a stale callback changed roles %s -> %s, sessions %d -> %d, identities %d -> %d", before, got, sessions, e.sessions(), identities, e.identities())
+	}
+}
+
+// A revision is never used twice: after the draft an admin saw was discarded
+// and made again, that admin's save (the old revision) is 409, not an overwrite.
+func TestIdentityDraftRevisionsAreNotReused(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	old := e.put(0, nil).Revision
+	wantStatus(t, e.api("DELETE", "/api/admin/identity/draft", ""), 200)
+	fresh := e.put(0, map[string]any{"admin_group": "artex-admins-2"})
+	if fresh.Revision <= old {
+		t.Fatalf("the new draft has revision %d after one at %d", fresh.Revision, old)
+	}
+	wantStatus(t, e.api("PUT", "/api/admin/identity/draft", e.draftBody(old, map[string]any{"admin_group": "overwritten"})), 409)
+	if got := e.draft(); got.AdminGroup != "artex-admins-2" || got.Revision != fresh.Revision {
+		t.Errorf("a stale save changed the new draft: %+v", got)
 	}
 }

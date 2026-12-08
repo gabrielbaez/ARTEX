@@ -404,42 +404,19 @@ func (s *UserSession) Active(now time.Time) bool {
 	return s.RevokedAt == nil && !s.UserDisabled && now.Before(s.ExpiresAt)
 }
 
+// SessionSeed is the session row of a sign-in, made by the caller.
+type SessionSeed struct {
+	ID                  string
+	ExpiresAt           time.Time
+	UserAgent, ClientIP string
+}
+
 // CreateSession records a new session for an existing, enabled user
 // (ErrUserDisabled otherwise). The caller generates id (the token's jti)
 // from a cryptographic random source. userAgent is cut to
 // SessionUserAgentMax and clientIP to SessionClientIPMax bytes.
 func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
 	return createSession(d.DB, id, userID, expiresAt, userAgent, clientIP)
-}
-
-// ErrProviderChanged: the active identity provider is not the one (id and
-// revision) a single sign-on session was about to be issued under.
-var ErrProviderChanged = errors.New("the active identity provider changed")
-
-// CreateSessionUnderProvider is CreateSession for a single sign-on sign-in
-// checked against the active provider providerID at revision. The provider row
-// is read FOR SHARE in the transaction of the insert, so an activation or a
-// recovery either finishes first (ErrProviderChanged) or waits for the session.
-func (d *DB) CreateSessionUnderProvider(providerID string, revision int64, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
-	tx, err := d.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	var one int
-	err = tx.QueryRow(`SELECT 1 FROM identity_providers WHERE state=$1 AND id=$2 AND revision=$3 FOR SHARE`,
-		ProviderActive, providerID, revision).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrProviderChanged
-	}
-	if err != nil {
-		return nil, err
-	}
-	s, err := createSession(tx, id, userID, expiresAt, userAgent, clientIP)
-	if err != nil {
-		return nil, err
-	}
-	return s, tx.Commit()
 }
 
 func createSession(q rowQuerier, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {

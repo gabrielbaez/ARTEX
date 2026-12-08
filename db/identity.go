@@ -204,8 +204,17 @@ func (d *DB) DropOIDCRoles(issuer, subject string) (userID int64, err error) {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	id, err := d.dropOIDCRoles(tx, issuer, subject)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// dropOIDCRoles is DropOIDCRoles inside tx.
+func (d *DB) dropOIDCRoles(tx *sql.Tx, issuer, subject string) (int64, error) {
 	var id int64
-	err = tx.QueryRow(`SELECT user_id FROM user_identities WHERE provider_id=$1 AND subject=$2`, issuer, subject).Scan(&id)
+	err := tx.QueryRow(`SELECT user_id FROM user_identities WHERE provider_id=$1 AND subject=$2`, issuer, subject).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -218,7 +227,7 @@ func (d *DB) DropOIDCRoles(issuer, subject string) (userID int64, err error) {
 	if _, err := tx.Exec(`UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, id); err != nil {
 		return 0, err
 	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 // OIDCClaims is what the provider says about the account at sign-in. They
@@ -259,6 +268,18 @@ var errIdentityRaced = errors.New("identity was linked by a concurrent sign-in")
 // A disabled user is returned as found and nothing is written: the caller
 // denies the sign-in, and a disable made here by an operator survives it.
 func (d *DB) ProvisionOIDCUser(issuer, subject string, claims OIDCClaims, roles []string) (*User, error) {
+	return d.provisionWith(issuer, subject, roles, func(tx *sql.Tx) (*User, error) {
+		u, err := d.provisionOIDCUser(tx, issuer, subject, claims, roles)
+		if err != nil {
+			return nil, err
+		}
+		return u, tx.Commit()
+	})
+}
+
+// provisionWith runs f, in a new transaction, for a sign-in of subject at
+// issuer with roles, again when it lost the race to link the identity.
+func (d *DB) provisionWith(issuer, subject string, roles []string, f func(tx *sql.Tx) (*User, error)) (*User, error) {
 	if issuer == "" || subject == "" {
 		return nil, fmt.Errorf("%w: issuer and subject are required", ErrUserInvalid)
 	}
@@ -266,7 +287,12 @@ func (d *DB) ProvisionOIDCUser(issuer, subject string, claims OIDCClaims, roles 
 		return nil, fmt.Errorf("%w: a signed-in user needs at least one role", ErrUserInvalid)
 	}
 	for range provisionAttempts {
-		u, err := d.provisionOIDCUser(issuer, subject, claims, roles)
+		tx, err := d.Begin()
+		if err != nil {
+			return nil, err
+		}
+		u, err := f(tx)
+		_ = tx.Rollback() // no-op after Commit
 		if !errors.Is(err, errIdentityRaced) {
 			return u, err
 		}
@@ -274,12 +300,9 @@ func (d *DB) ProvisionOIDCUser(issuer, subject string, claims OIDCClaims, roles 
 	return nil, errors.New("provisioning an identity kept racing another sign-in")
 }
 
-func (d *DB) provisionOIDCUser(issuer, subject string, claims OIDCClaims, roles []string) (*User, error) {
-	tx, err := d.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+// provisionOIDCUser is the body of ProvisionOIDCUser inside tx, which it does
+// not commit.
+func (d *DB) provisionOIDCUser(tx *sql.Tx, issuer, subject string, claims OIDCClaims, roles []string) (*User, error) {
 	displayName := cleanLine(claims.Name, UsernameMaxChars)
 	var email *string
 	if e := cleanLine(claims.Email, emailMaxChars); e != "" {
@@ -309,7 +332,7 @@ last_login_at=now(), updated_at=now() WHERE id=$1 RETURNING `+userCols, u.ID, di
 	if err := d.ReplaceOIDCRoles(tx, u.ID, roles); err != nil {
 		return nil, err
 	}
-	return u, tx.Commit()
+	return u, nil
 }
 
 // insertOIDCUser creates the user in tx under the first free form of base
