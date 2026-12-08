@@ -4,10 +4,9 @@ import { ShieldAlertIcon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useCurrentUser } from "@/hooks/use-current-user";
+import { useAdminGate, useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
-import { hasRole } from "@/lib/auth";
 
 import { AuthTab } from "./_components/auth-tab";
 
@@ -17,13 +16,15 @@ const TABS = ["auth"] as const;
 // System → Identity: how people sign in and who they are. Admins only. The server refuses everyone else
 // on every route below, so the notice is a courtesy.
 export default function IdentityPage() {
+  // The user is only asked for to tell "not loaded yet" from "not an admin"; the gate answers the rest.
   const user = useCurrentUser();
+  const { isAdmin } = useAdminGate();
   const [tab, setTab] = useQueryState("tab", "auth", TABS);
 
   // The tabs are only mounted for an admin, so a non-admin's page makes no request.
   function content() {
     if (user === null) return <p className="text-muted-foreground text-sm">{t("Loading…")}</p>;
-    if (!hasRole(user, "admin")) {
+    if (!isAdmin) {
       return (
         <Alert>
           <ShieldAlertIcon />
