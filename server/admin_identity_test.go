@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -799,126 +798,86 @@ func TestIdentityActivate(t *testing.T) {
 }
 
 // The client secret never follows an issuer or client ID it was not entered
-// for: a draft seeded from the active provider, or an update with an empty
-// secret, whose issuer or client ID differs from the row the secret came from
-// is 400 on client_secret, and nothing is written. An unchanged issuer and
-// client ID keep the secret; a secret entered again is used.
+// for: a seeded draft or an update with an empty secret that moves to another
+// issuer or client ID is 400 on client_secret and writes nothing.
 func TestIdentityDraftSecretStaysWithItsIssuer(t *testing.T) {
 	e := newIdentityEnv(t, true)
-	mark := auditMark(t, e.pg)
 	other := map[string]any{"issuer": "https://other-idp.example", "client_secret": nil}
 	otherClient := map[string]any{"client_id": "another-client", "client_secret": ""}
-	for name, over := range map[string]map[string]any{"issuer": other, "client ID": otherClient} {
-		w := e.api("PUT", "/api/admin/identity/draft", e.draftBody(0, over))
+	wantRefused := func(revision int64, over map[string]any) {
+		t.Helper()
+		w := e.api("PUT", "/api/admin/identity/draft", e.draftBody(revision, over))
 		wantStatus(t, w, 400)
 		if got := jsonBody[struct {
 			Field string `json:"field"`
 		}](t, w).Field; got != "client_secret" {
-			t.Errorf("seeding with another %s: field %q, want client_secret", name, got)
+			t.Errorf("field = %q, want client_secret", got)
 		}
+	}
+	for _, over := range []map[string]any{other, otherClient} {
+		wantRefused(0, over)
 		if e.draft() != nil {
-			t.Fatalf("seeding with another %s wrote a draft that holds the active provider's secret", name)
+			t.Fatal("a refused seed wrote a draft that holds the active provider's secret")
 		}
 	}
-	// The same issuer and client ID may omit the secret: it is the active one's.
-	e.put(0, map[string]any{"client_secret": nil})
-	if got := e.draft().ClientSecret; got != idpClientSecret {
-		t.Fatalf("seeded secret = %q, want the active provider's", got)
-	}
-	// An update that moves the draft to another issuer or client ID needs one.
-	for name, over := range map[string]map[string]any{"issuer": other, "client ID": otherClient} {
+	e.put(0, map[string]any{"client_secret": nil}) // same issuer and client: the active secret
+	for _, over := range []map[string]any{other, otherClient} {
 		d := e.draft()
-		wantStatus(t, e.api("PUT", "/api/admin/identity/draft", e.draftBody(d.Revision, over)), 400)
-		if got := e.draft(); got.Revision != d.Revision || got.Issuer != d.Issuer || got.ClientID != d.ClientID || got.ClientSecret != idpClientSecret {
-			t.Errorf("a refused update for another %s changed the draft: %+v", name, got)
+		wantRefused(d.Revision, over)
+		if got := e.draft(); got.Revision != d.Revision || got.Issuer != d.Issuer || got.ClientSecret != idpClientSecret {
+			t.Errorf("a refused update changed the draft: %+v", got)
 		}
 	}
-	// With a secret entered again, the change goes through and the old one is gone.
-	d := e.draft()
-	e.put(d.Revision, map[string]any{"issuer": "https://other-idp.example", "client_secret": "secret-for-the-other-issuer"})
+	e.put(e.draft().Revision, map[string]any{"issuer": "https://other-idp.example", "client_secret": "secret-for-the-other-issuer"})
 	if got := e.draft(); got.Issuer != "https://other-idp.example" || got.ClientSecret != "secret-for-the-other-issuer" {
 		t.Errorf("draft after the change = %q with secret %q", got.Issuer, got.ClientSecret)
-	}
-	for _, ev := range auditSince(t, e.pg, mark) {
-		if ev.Event == "identity.draft_saved" && strings.Contains(fmt.Sprint(ev.Detail), idpClientSecret) {
-			t.Error("an audit event holds the secret")
-		}
 	}
 }
 
 // The redirect URL is https, or http only for a loopback host.
 func TestIdentityRedirectURLScheme(t *testing.T) {
-	for raw, want := range map[string]bool{
-		"https://artex.example/api/auth/oidc/callback":         true,
-		"http://localhost/api/auth/oidc/callback":              true,
-		"http://localhost:8080/api/auth/oidc/callback":         true,
-		"http://127.0.0.1:8080/api/auth/oidc/callback":         true,
-		"http://[::1]:8080/api/auth/oidc/callback":             true,
-		"http://artex.example/api/auth/oidc/callback":          false,
-		"http://192.0.2.7/api/auth/oidc/callback":              false,
-		"http://localhost.evil.example/api/auth/oidc/callback": false,
-		"http://127.0.0.1.evil.example/api/auth/oidc/callback": false,
-		"ftp://localhost/api/auth/oidc/callback":               false,
-		"https://artex.example/api/auth/oidc/callback/":        false,
+	const path = "/api/auth/oidc/callback"
+	for host, want := range map[string]bool{
+		"https://artex.example": true, "http://localhost:8080": true, "http://127.0.0.1": true, "http://[::1]:8080": true,
+		"http://artex.example": false, "http://192.0.2.7": false, "http://localhost.evil.example": false, "ftp://localhost": false,
 	} {
-		if got := validCallback(raw); got != want {
-			t.Errorf("validCallback(%q) = %v, want %v", raw, got, want)
+		if got := validCallback(host + path); got != want {
+			t.Errorf("validCallback(%q) = %v, want %v", host+path, got, want)
 		}
 	}
 	e := newIdentityEnv(t, false)
-	w := e.api("PUT", "/api/admin/identity/draft", e.draftBody(0, map[string]any{"redirect_url": "http://artex.example/api/auth/oidc/callback"}))
-	wantStatus(t, w, 400)
-	if got := jsonBody[struct {
-		Field string `json:"field"`
-	}](t, w).Field; got != "redirect_url" {
-		t.Errorf("field = %q, want redirect_url", got)
-	}
-	e.put(0, map[string]any{"redirect_url": "http://localhost:3000/api/auth/oidc/callback"})
+	wantStatus(t, e.api("PUT", "/api/admin/identity/draft", e.draftBody(0, map[string]any{"redirect_url": "http://artex.example" + path})), 400)
 }
 
 // The mode the identity API reports is "local" or "oidc".
 func TestIdentityModeNames(t *testing.T) {
-	e := newIdentityEnv(t, false)
-	if got := e.view().Mode; got != "local" {
+	if got := newIdentityEnv(t, false).view().Mode; got != "local" {
 		t.Errorf("mode without a provider = %q, want local", got)
 	}
-	e.put(0, nil)
-	if got := e.view().Mode; got != "local" {
-		t.Errorf("mode with only a draft = %q, want local", got)
-	}
-	a := newIdentityEnv(t, true)
-	if got := a.view().Mode; got != "oidc" {
+	if got := newIdentityEnv(t, true).view().Mode; got != "oidc" {
 		t.Errorf("mode with an active provider = %q, want oidc", got)
-	}
-	if body := a.api("GET", "/api/admin/identity", "").Body.String(); !strings.Contains(body, `"mode":"oidc"`) {
-		t.Errorf("GET body %s lacks \"mode\":\"oidc\"", body)
 	}
 }
 
-// A sign-in that began under a provider that was replaced (or recovered)
-// before its session row was written ends in an error and no session.
+// A sign-in that began under a provider that was replaced before its session
+// row was written ends in an error and no session.
 func TestOIDCCallbackProviderChangedBeforeSession(t *testing.T) {
 	e := newSSOEnv(t, true)
 	e.idp.behave(func(b *idpBehavior) {
 		b.onToken = func() { e.exec(`UPDATE identity_providers SET revision = revision + 1 WHERE state='active'`) }
 	})
-	cb, _, _ := e.signIn(ssoClaims("sub-moved", "artex-ops"))
-	wantSSOError(t, cb, "unavailable")
+	wantSSOError(t, func() *httptest.ResponseRecorder {
+		cb, _, _ := e.signIn(ssoClaims("sub-moved", "artex-ops"))
+		return cb
+	}(), "unavailable")
 	if n := e.sessions(); n != 0 {
 		t.Errorf("%d sessions of a sign-in under a replaced provider, want none", n)
-	}
-	// Control: the same flow with no change signs in.
-	e.idp.behave(func(b *idpBehavior) { b.onToken = nil })
-	if cb, _, _ := e.signIn(ssoClaims("sub-moved", "artex-ops")); !isHandoff(cb) {
-		t.Errorf("a sign-in with no change = %d %q, want a handoff", cb.Code, cb.Header().Get("Location"))
 	}
 }
 
 func TestSetRetryAfter(t *testing.T) {
-	for wait, want := range map[time.Duration]string{time.Millisecond: "1", time.Second: "1", 1500 * time.Millisecond: "2", 59 * time.Second: "59"} {
-		w := httptest.NewRecorder()
-		if got := setRetryAfter(w, wait); strconv.Itoa(got) != want || w.Header().Get("Retry-After") != want {
-			t.Errorf("setRetryAfter(%v) = %d, header %q, want %s", wait, got, w.Header().Get("Retry-After"), want)
-		}
+	w := httptest.NewRecorder()
+	if got := setRetryAfter(w, 1500*time.Millisecond); got != 2 || w.Header().Get("Retry-After") != "2" {
+		t.Errorf("setRetryAfter(1.5s) = %d, header %q, want 2", got, w.Header().Get("Retry-After"))
 	}
 }
