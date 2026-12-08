@@ -8,7 +8,9 @@ ARTEX has three roles. A user can hold any combination of them. In single sign-o
 | **Approver** | The people who decide what a test may reach | Lets traffic out: decides intercepts, approves scope, adds allow rules |
 | **Operator** | Everyone who runs engagements | Creates and runs tasks and chats, and reads results |
 
-The roles don't include each other. **Admin does not imply Approver**, and neither role includes Operator's work by default. That separation is deliberate: the person who configures ARTEX, or who runs a test, is not automatically the person who decides what that test may reach. On a small team you can put the same people in several Okta groups.
+Admin and Approver are separate: **Admin does not imply Approver**, and Approver does not imply Admin. That separation is deliberate: the person who configures ARTEX, or who runs a test, is not automatically the person who decides what that test may reach. On a small team you can put the same people in several Okta groups.
+
+Everyday operator work (tasks, chats, browsing results) is open to **any** role. A user who holds only Admin, or only Approver, can still create and run tasks without being in the Operator group. Operator is the role for people who should have that everyday access and nothing more.
 
 A signed-in user with **no role** can only see who they are and sign out. Every other API answers `403 Forbidden`.
 
