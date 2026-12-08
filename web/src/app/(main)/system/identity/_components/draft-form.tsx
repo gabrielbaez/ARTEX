@@ -53,8 +53,11 @@ function Field({
         onChange={(e) => onChange(field, e.target.value)}
         aria-invalid={error !== undefined}
         aria-describedby={`${fieldId(field)}-hint`}
-        // The secret is typed on purpose: keep browsers and password managers from filling it in.
-        autoComplete={type === "password" ? "new-password" : "off"}
+        // The secret is typed on purpose: keep browsers and password managers from filling it in, offering to save it
+        // as a sign-in password, or generating one (1Password and LastPass honour the data attributes).
+        autoComplete="off"
+        data-1p-ignore={type === "password" ? true : undefined}
+        data-lpignore={type === "password" ? "true" : undefined}
         spellCheck={false}
       />
       {error !== undefined && (

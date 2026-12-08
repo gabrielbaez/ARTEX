@@ -2974,8 +2974,6 @@
   "Your account is not in the admin group the draft maps. Check the admin group name and that your Okta user is assigned to it.": "Votre compte n'est pas dans le groupe administrateur défini par le brouillon. Vérifiez le nom du groupe administrateur et que votre utilisateur Okta y est affecté.",
   "Your ARTEX session ended during the test": "Votre session ARTEX s'est terminée pendant le test",
   "Sign in to ARTEX again as an admin, then start the test sign-in again.": "Reconnectez-vous à ARTEX en tant qu'administrateur, puis relancez le test de connexion.",
-  "The test sign-in ended with an unknown result ({code})": "Le test de connexion s'est terminé par un résultat inconnu ({code})",
-  "Start it again. If it keeps happening, look at the identity audit log.": "Relancez-le. Si cela continue, consultez le journal d'audit d'identité.",
   "The provider answered": "Le fournisseur a répondu",
   "The issuer was refused": "L'émetteur a été refusé",
   "The provider's endpoints are missing or not https": "Les points de terminaison du fournisseur sont absents ou ne sont pas en https",
@@ -3025,5 +3023,7 @@
   "The way back in if single sign-on fails.": "Le moyen de revenir si l'authentification unique échoue.",
   "No roles": "Aucun rôle",
   "Never": "Jamais",
-  "Users": "Utilisateurs"
+  "Users": "Utilisateurs",
+  "The test sign-in result could not be read": "Le résultat du test de connexion n'a pas pu être lu",
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Relancez le test de connexion. Si cela continue, consultez le journal d'audit d'identité."
 }

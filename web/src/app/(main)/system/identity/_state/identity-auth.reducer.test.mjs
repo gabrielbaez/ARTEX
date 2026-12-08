@@ -3,7 +3,7 @@ import {
   activationConflictText,
   CONNECTION_REASONS,
   connectionTitle,
-  TEST_LOGIN_CODES,
+  redirectTarget,
   testLoginBlockText,
   testLoginOutcome,
 } from "../_components/identity-text.ts";
@@ -18,6 +18,9 @@ import {
   initIdentityAuthState,
   isDirty,
   secretRequired,
+  shownProvider,
+  shownTestOutcome,
+  TEST_LOGIN_CODES,
   testLoginBlock,
 } from "./identity-auth.reducer.ts";
 import assert from "node:assert/strict";
@@ -315,11 +318,26 @@ test("every code of a test sign-in has its own message, and only ok is a success
   assert.match(testLoginOutcome("not_admin").next, /not in the admin group the draft maps/);
 });
 
-test("an unknown test code gets a generic message that names it", () => {
-  const o = testLoginOutcome("surprise");
+test("an unknown test code gets a generic message that never echoes it", () => {
+  const o = testLoginOutcome("<b>surprise</b>");
   assert.equal(o.tone, "error");
-  assert.ok(o.title.includes("surprise"));
-  assert.ok(o.next);
+  assert.ok(!o.title.includes("surprise") && !o.next.includes("surprise"));
+  assert.equal(o.title, testLoginOutcome("unreadable").title);
+});
+
+test("a returned code is shown only when it is a known one, and a pass only when the draft says so", () => {
+  const withCode = (code, draft) => reduce([loaded(config({ draft })), { type: "testOutcomeReceived", code }]);
+  assert.equal(shownTestOutcome(reduce([loaded(config())]), ME), null);
+  // An unknown value is "unreadable".
+  assert.equal(shownTestOutcome(withCode("surprise", provider()), ME), "unreadable");
+  // A pass link followed with no pass on record, or a pass by another admin, is "unreadable" too.
+  assert.equal(shownTestOutcome(withCode("ok", provider()), ME), "unreadable");
+  assert.equal(shownTestOutcome(withCode("ok", null), ME), "unreadable");
+  assert.equal(shownTestOutcome(withCode("ok", tested({ tested_by_user_id: 99 })), ME), "unreadable");
+  assert.equal(shownTestOutcome(withCode("ok", tested()), null), "unreadable");
+  assert.equal(shownTestOutcome(withCode("ok", tested()), ME), "ok");
+  // A failure code is believed: it only explains.
+  assert.equal(shownTestOutcome(withCode("not_admin", provider()), ME), "not_admin");
 });
 
 test("every connection reason, activation block and conflict has a message", () => {
@@ -328,4 +346,65 @@ test("every connection reason, activation block and conflict has a message", () 
   for (const b of ["no_draft", "unsaved", "not_tested", "other_admin"]) assert.ok(activationBlockText(b), b);
   for (const b of ["no_draft", "unsaved"]) assert.ok(testLoginBlockText(b), b);
   for (const c of ["gone", "changed", "not_tested", "other_admin", "unknown"]) assert.ok(activationConflictText(c), c);
+});
+
+test("a reload after a 409 drops a typed secret when the issuer or client ID moved under it, and asks for it again", () => {
+  const draft = provider();
+  const typed = [loaded(config({ draft })), edit("clientSecret", "secret-for-old-issuer")];
+  for (const moved of [{ issuer: "https://other.okta.com/oauth2/default" }, { client_id: "0oaother" }]) {
+    const s = reduce([...typed, loaded(config({ draft: provider({ ...moved, revision: 11 }) }), true)]);
+    assert.equal(s.form.clientSecret, "");
+    assert.equal(secretRequired(s), true);
+    // The new draft has a stored secret, yet the typed one is still asked for; typing a new one satisfies it.
+    assert.equal(s.config.draft.client_secret_set, true);
+    assert.equal(secretRequired(reduce([edit("clientSecret", "fresh")], s)), false);
+  }
+});
+
+test("a reload after a 409 keeps a typed secret when the issuer and client ID did not move", () => {
+  const s = reduce([
+    loaded(config({ draft: provider() })),
+    edit("clientSecret", "typed"),
+    loaded(config({ draft: provider({ admin_group: "ops", revision: 11 }) }), true),
+  ]);
+  assert.equal(s.form.clientSecret, "typed");
+  assert.equal(s.secretReentry, false);
+  assert.equal(secretRequired(s), false);
+});
+
+test("the reentry flag clears with a save or a plain reload", () => {
+  const moved = loaded(config({ draft: provider({ issuer: "https://other.okta.com", revision: 11 }) }), true);
+  const s = reduce([loaded(config({ draft: provider() })), edit("clientSecret", "x"), moved]);
+  assert.equal(s.secretReentry, true);
+  assert.equal(reduce([{ type: "draftSaved", draft: provider({ revision: 12 }) }], s).secretReentry, false);
+  assert.equal(reduce([loaded(config({ draft: provider({ revision: 12 }) }))], s).secretReentry, false);
+});
+
+test("shownProvider is the draft, else the active provider, else none", () => {
+  const draft = provider();
+  const active = provider({ state: "active" });
+  assert.equal(shownProvider(config({ draft, active })), draft);
+  assert.equal(shownProvider(config({ active })), active);
+  assert.equal(shownProvider(config()), null);
+  assert.equal(shownProvider(null), null);
+});
+
+test("the activation block and the conflict read the test the same way, including with no signed-in id", () => {
+  const draft = tested({ tested_by_user_id: null });
+  const s = reduce([loaded(config({ draft }))]);
+  assert.equal(activationBlock(s, null), "other_admin");
+  assert.equal(activationConflict(10, draft, null), "other_admin");
+  assert.equal(activationConflict(10, tested(), ME), "unknown");
+  assert.equal(activationBlock(reduce([loaded(config({ draft: tested() }))]), ME), null);
+});
+
+test("a test sign-in only navigates to https (http only for the mock), never to another scheme", () => {
+  const base = "https://artex.example.com";
+  assert.equal(redirectTarget("https://dev.okta.com/authorize?x=1", base, false), "https://dev.okta.com/authorize?x=1");
+  assert.equal(redirectTarget("http://dev.okta.com/authorize", base, false), null);
+  assert.equal(redirectTarget("http://localhost:3111/a/?test=ok", base, true), "http://localhost:3111/a/?test=ok");
+  assert.equal(redirectTarget("/a/?test=ok", base, false), "https://artex.example.com/a/?test=ok");
+  for (const raw of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://x/y"]) {
+    assert.equal(redirectTarget(raw, base, true), null, raw);
+  }
 });
