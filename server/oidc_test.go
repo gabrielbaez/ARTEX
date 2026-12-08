@@ -49,6 +49,7 @@ type idpBehavior struct {
 	noIDToken      bool   // answer the code exchange without an ID token
 	tokenRedirect  string // answer the code exchange with a redirect there
 	tokenErrorText string // answer the code exchange with this error description
+	onToken        func() // runs when the token endpoint is called, before it answers
 }
 
 type idpGrant struct {
@@ -177,6 +178,9 @@ func (i *mockIdP) discovery(w http.ResponseWriter, _ *http.Request) {
 func (i *mockIdP) token(w http.ResponseWriter, r *http.Request) {
 	i.tokenHits.Add(1)
 	b := i.current()
+	if b.onToken != nil {
+		b.onToken()
+	}
 	if b.tokenRedirect != "" {
 		http.Redirect(w, r, b.tokenRedirect, http.StatusFound)
 		return

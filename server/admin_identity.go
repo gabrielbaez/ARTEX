@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,14 +15,10 @@ import (
 
 // The identity provider admin API (all perm.Admin, under /api/admin/identity):
 // read the configuration, edit a draft, test its connection, test a sign-in
-// with it and activate it. See oidc_draft.go for the test sign-in.
-//
-// There is no way back to password sign-in from here: that is the host command
-// (artex -identity-recover). Replacing the active provider with a draft that
-// passed a test is allowed.
-//
-// The client secret is written and never read: no response, log line or audit
-// event holds it.
+// with it (oidc_draft.go) and activate it. There is no way back to password
+// sign-in from here: that is the host command (artex -identity-recover). The
+// client secret is written and never read: no response, log line or audit event
+// holds it.
 const (
 	auditEventDraftSaved     = "identity.draft_saved"
 	auditEventDraftDiscarded = "identity.draft_discarded"
@@ -29,8 +26,7 @@ const (
 	auditEventTestLogin      = "identity.test_login"
 	auditEventActivated      = db.AuditEventActivated
 
-	// oidcCallbackPath is the one path the provider redirects to; the provider
-	// accepts only the registered address.
+	// oidcCallbackPath is the one path the provider redirects to.
 	oidcCallbackPath = "/api/auth/oidc/callback"
 
 	// Bounds of the session lifetimes a provider may set. The idle limit has
@@ -88,21 +84,6 @@ func providerView(pg *db.DB, p *db.IdentityProvider) (*providerJSON, error) {
 	return v, nil
 }
 
-// requestAdmin returns the principal of r, or answers 401 or 503 and returns
-// false. requirePerm has already checked the role.
-func (s *Server) requestAdmin(w http.ResponseWriter, r *http.Request) (*Principal, bool) {
-	p, err := s.requestPrincipal(r)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return nil, false
-	}
-	if p == nil {
-		writeErr(w, 401, "Unauthorized")
-		return nil, false
-	}
-	return p, true
-}
-
 // writeStale answers 409 for a draft that is not the one the caller saw.
 func writeStale(w http.ResponseWriter) {
 	writeJSON(w, 409, map[string]any{"error": "The draft changed since you loaded it; reload it and try again", "reason": "stale"})
@@ -129,9 +110,8 @@ func (s *Server) draftAt(w http.ResponseWriter, pg *db.DB, revision int64) (*db.
 }
 
 // callbackURL is the address to register at the provider: the redirect URL of
-// the draft, else of the active provider, else the configured public base URL
-// (the notification setting) with the callback path, else "". It is never built
-// from the request.
+// the draft, else of the active provider, else the public base URL setting with
+// the callback path, else "". It is never built from the request.
 func (s *Server) callbackURL(pg *db.DB, active, draft *db.IdentityProvider) string {
 	for _, p := range []*db.IdentityProvider{draft, active} {
 		if p != nil && p.RedirectURL != "" {
@@ -167,7 +147,7 @@ func (s *Server) adminIdentityGet(w http.ResponseWriter, r *http.Request) {
 	}
 	mode := "local"
 	if active != nil {
-		mode = "sso"
+		mode = "oidc"
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"mode": mode, "active": activeView, "draft": draftView, "callback_url": s.callbackURL(pg, active, draft)})
@@ -232,7 +212,7 @@ func (q *draftRequest) validate() (in db.ProviderSettings, field, msg string) {
 	case len(q.ClientSecret) > 4096 || !plainText(q.ClientSecret):
 		return in, "client_secret", "The client secret is not valid text (at most 4096 characters)"
 	case !validCallback(in.RedirectURL):
-		return in, "redirect_url", "The redirect URL must be an absolute URL whose path is exactly " + oidcCallbackPath
+		return in, "redirect_url", "The redirect URL must be an https URL (http only for localhost) whose path is exactly " + oidcCallbackPath
 	case !validScopes(in.Scopes):
 		return in, "scopes", "The scopes must include openid (at most 1024 characters)"
 	case in.GroupsClaim == "" || len(in.GroupsClaim) > 128 || !plainText(in.GroupsClaim):
@@ -256,9 +236,14 @@ func httpsIssuer(raw string) bool {
 	return ok
 }
 
+// validCallback: an https URL (http only for a loopback host: the code and
+// state travel in it) whose path is the callback path.
 func validCallback(raw string) bool {
 	u, ok := bareURL(raw, "http", "https")
-	return ok && u.Path == oidcCallbackPath
+	if !ok || u.Path != oidcCallbackPath {
+		return false
+	}
+	return u.Scheme == "https" || slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())
 }
 
 // validScopes: scopes (already separated by single spaces) include openid and
@@ -284,7 +269,7 @@ func (s *Server) adminIdentityDraftPut(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	p, ok := s.requestAdmin(w, r)
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
 		return
 	}
@@ -301,6 +286,10 @@ func (s *Server) adminIdentityDraftPut(w http.ResponseWriter, r *http.Request) {
 	saved, changed, err := pg.SaveDraft(req.Revision, in, req.ClientSecret)
 	if errors.Is(err, db.ErrDraftStale) {
 		writeStale(w)
+		return
+	}
+	if errors.Is(err, db.ErrSecretRequired) {
+		writeJSON(w, 400, map[string]any{"error": "Enter the client secret again when the issuer or client ID changes", "field": "client_secret"})
 		return
 	}
 	if err != nil {
@@ -325,7 +314,7 @@ func (s *Server) adminIdentityDraftDelete(w http.ResponseWriter, r *http.Request
 	if pg == nil {
 		return
 	}
-	p, ok := s.requestAdmin(w, r)
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
 		return
 	}
@@ -354,7 +343,7 @@ func (s *Server) adminIdentityDraftTest(w http.ResponseWriter, r *http.Request) 
 	if pg == nil {
 		return
 	}
-	p, ok := s.requestAdmin(w, r)
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
 		return
 	}
@@ -393,7 +382,7 @@ func (s *Server) adminIdentityActivate(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	p, ok := s.requestAdmin(w, r)
+	p, ok := s.signedInCaller(w, r)
 	if !ok {
 		return
 	}
@@ -419,5 +408,5 @@ func (s *Server) adminIdentityActivate(w http.ResponseWriter, r *http.Request) {
 	// No session is revoked. This process forgets the old provider's discovery.
 	s.oidc.dropCached()
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"mode": "sso"})
+	writeJSON(w, 200, map[string]any{"mode": "oidc"})
 }

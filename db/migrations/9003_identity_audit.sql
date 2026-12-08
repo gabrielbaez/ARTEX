@@ -41,20 +41,29 @@ CREATE TABLE IF NOT EXISTS identity_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_identity_audit_log_at ON identity_audit_log (at DESC, id DESC);
 
--- Append-only: every DELETE and every UPDATE is refused, except the one the
--- foreign keys make: deleting a user sets actor_user_id and subject_user_id to
--- NULL (an UPDATE). An UPDATE that only turns those two columns into NULL and
--- changes nothing else passes.
+-- Append-only: every DELETE and every UPDATE is refused, and so is TRUNCATE.
+-- The one UPDATE that passes is the one the foreign keys make: deleting a user
+-- sets actor_user_id and subject_user_id to NULL. It passes only when at least
+-- one of the two turned from a user id to NULL, that user no longer exists,
+-- the other id is unchanged or turned NULL the same way, and nothing else in the
+-- row changed. Any other UPDATE, a no-op included, is refused.
 --
--- Not covered: TRUNCATE (a statement-level trigger could refuse it, but the
--- table's owner can drop any trigger anyway) and whoever holds the owner's
--- role. This guards against a bug or a stray statement, not against that.
+-- Not covered: whoever holds the table owner's role, who can drop the triggers.
+-- This guards against a bug or a stray statement, not against that.
 CREATE OR REPLACE FUNCTION identity_audit_log_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    actor_gone   boolean;
+    subject_gone boolean;
 BEGIN
     IF TG_OP = 'UPDATE' THEN
-        IF (NEW.actor_user_id IS NULL OR NEW.actor_user_id = OLD.actor_user_id)
-           AND (NEW.subject_user_id IS NULL OR NEW.subject_user_id = OLD.subject_user_id)
+        actor_gone := OLD.actor_user_id IS NOT NULL AND NEW.actor_user_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM users WHERE id = OLD.actor_user_id);
+        subject_gone := OLD.subject_user_id IS NOT NULL AND NEW.subject_user_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM users WHERE id = OLD.subject_user_id);
+        IF (actor_gone OR subject_gone)
+           AND (actor_gone OR NEW.actor_user_id IS NOT DISTINCT FROM OLD.actor_user_id)
+           AND (subject_gone OR NEW.subject_user_id IS NOT DISTINCT FROM OLD.subject_user_id)
            AND (to_jsonb(NEW) - 'actor_user_id' - 'subject_user_id')
                = (to_jsonb(OLD) - 'actor_user_id' - 'subject_user_id') THEN
             RETURN NEW;
@@ -68,3 +77,15 @@ DROP TRIGGER IF EXISTS identity_audit_log_append_only ON identity_audit_log;
 CREATE TRIGGER identity_audit_log_append_only
     BEFORE UPDATE OR DELETE ON identity_audit_log
     FOR EACH ROW EXECUTE FUNCTION identity_audit_log_append_only();
+
+CREATE OR REPLACE FUNCTION identity_audit_log_no_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'identity_audit_log is append-only' USING ERRCODE = 'restrict_violation';
+END
+$$;
+
+DROP TRIGGER IF EXISTS identity_audit_log_no_truncate ON identity_audit_log;
+CREATE TRIGGER identity_audit_log_no_truncate
+    BEFORE TRUNCATE ON identity_audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION identity_audit_log_no_truncate();

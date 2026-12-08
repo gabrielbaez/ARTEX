@@ -670,3 +670,100 @@ func TestAdminRoutesRefuseNonAdmins(t *testing.T) {
 		t.Errorf("only %d /api/admin/ routes found", routes)
 	}
 }
+
+// An IPv6 client is its /64, and the throttled events of every key together
+// stay under auditGlobalPerMinute, refilled evenly.
+func TestAuditThrottleBoundsAFlood(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"2001:db8:1:2::1", "2001:db8:1:2:ffff::9", true},
+		{"2001:db8:1:2::1", "2001:db8:1:3::1", false},
+		{"198.51.100.1", "198.51.100.2", false},
+		{"::ffff:198.51.100.1", "198.51.100.1", false}, // left as typed
+	} {
+		if got := auditClientKey(c.a) == auditClientKey(c.b); got != c.same {
+			t.Errorf("auditClientKey(%q) == auditClientKey(%q) is %v, want %v", c.a, c.b, got, c.same)
+		}
+	}
+	if got := auditClientKey("not an address"); got != "not an address" {
+		t.Errorf("auditClientKey of text = %q", got)
+	}
+
+	var th auditThrottle
+	now := time.Now()
+	allowed := func(n int, at time.Time) (got int) {
+		for i := range n {
+			if th.due(fmt.Sprintf("key-%d-%d", at.UnixNano(), i), at) {
+				got++
+			}
+		}
+		return got
+	}
+	if got := allowed(500, now); got != auditGlobalPerMinute {
+		t.Errorf("%d events let through from 500 keys at once, want %d", got, auditGlobalPerMinute)
+	}
+	if got := allowed(500, now.Add(30*time.Second)); got != auditGlobalPerMinute/2 {
+		t.Errorf("%d events after half a minute, want %d", got, auditGlobalPerMinute/2)
+	}
+	if got := allowed(10, now.Add(30*time.Second)); got != 0 {
+		t.Errorf("%d events with the bucket empty, want 0", got)
+	}
+	// One key is still once a minute.
+	var one auditThrottle
+	if !one.due("k", now) || one.due("k", now.Add(time.Second)) || !one.due("k", now.Add(auditThrottleEvery)) {
+		t.Error("a key is not limited to one event per minute")
+	}
+}
+
+// Disabling the last enabled admin is 409 with a fixed body and an audit event
+// with the reason last_admin, and leaves the user enabled. The caller of the
+// API is an admin by its session, so the case needs a session whose role was
+// withdrawn a moment ago (the roles are cached for sessionRecheck).
+func TestAdminUserDisableLastAdmin(t *testing.T) {
+	a := newAdminAPI(t)
+	caller := roleUser(t, a.pg, "lastcaller", db.RoleAdmin)
+	target := roleUser(t, a.pg, "lasttarget", db.RoleAdmin)
+	tok := tokenFor(t, a.s, caller)
+	wantStatus(t, a.do("GET", "/api/admin/users", tok, ""), 200) // fills the session cache
+
+	rows, err := a.pg.Query(`SELECT id FROM users WHERE disabled_at IS NULL AND id NOT IN ($1, $2)
+AND EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=users.id AND b.role='admin' AND b.company_id IS NULL)`, caller.ID, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var others []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		others = append(others, id)
+	}
+	rows.Close()
+	for _, id := range others {
+		if _, err := a.pg.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, id := range others {
+			_, _ = a.pg.Exec(`UPDATE users SET disabled_at=NULL WHERE id=$1`, id)
+		}
+	})
+	if _, err := a.pg.Exec(`DELETE FROM role_bindings WHERE user_id=$1`, caller.ID); err != nil {
+		t.Fatal(err)
+	}
+	mark := auditMark(t, a.pg)
+
+	w := a.do("PATCH", fmt.Sprintf("/api/admin/users/%d", target.ID), tok, `{"disabled":true}`)
+	wantStatus(t, w, 409)
+	if !strings.Contains(w.Body.String(), errDisableLastAdmin) {
+		t.Errorf("body = %s, want %q", w.Body.String(), errDisableLastAdmin)
+	}
+	wantAudit(t, auditSince(t, a.pg, mark), "user.disabled", "failure", "last_admin")
+	if u, err := a.pg.GetUserByID(target.ID); err != nil || u == nil || u.DisabledAt != nil {
+		t.Errorf("the last admin after the refusal = %+v, %v", u, err)
+	}
+}
