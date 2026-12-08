@@ -91,6 +91,9 @@ type Server struct {
 	// oidc holds the single sign-on state: sign-in transactions, one-time
 	// handoff codes and the cached provider (oidc.go).
 	oidc oidcState
+	// auditLimit keeps the audit events an unauthenticated client can repeat
+	// to one per minute and address (auditLimited).
+	auditLimit auditThrottle
 	// bridgeSSONote makes the chat bridge log once that it refuses while
 	// single sign-on is active (bridgeSSOBlocked).
 	bridgeSSONote sync.Once
@@ -856,6 +859,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/auth/me", perm.Session, s.authMe)
 	s.handle(mux, "POST /api/auth/change-password", perm.Authenticated, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Session, s.authLogout)
+
+	// Identity administration (admin only; see docs/ROLES.md).
+	s.handle(mux, "GET /api/admin/users", perm.Admin, s.adminUsersList)
+	s.handle(mux, "PATCH /api/admin/users/{id}", perm.Admin, s.adminUserPatch)
+	s.handle(mux, "POST /api/admin/users/{id}/revoke-sessions", perm.Admin, s.adminUserRevokeSessions)
+	s.handle(mux, "GET /api/admin/identity/audit", perm.Admin, s.adminAuditList)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)

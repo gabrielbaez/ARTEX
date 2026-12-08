@@ -937,15 +937,22 @@ const errPasswordClosed = "Password sign-in is disabled while single sign-on is 
 // 503 and true when that cannot be read (a failed read never opens a password
 // path), and reports false in local mode (see ssoActive).
 func (s *Server) passwordClosed(w http.ResponseWriter) bool {
+	closed, _ := s.passwordClosedBy(w)
+	return closed
+}
+
+// passwordClosedBy is passwordClosed that also says whether the reason is
+// single sign-on (sso), not an unreadable provider state.
+func (s *Server) passwordClosedBy(w http.ResponseWriter) (closed, sso bool) {
 	sso, err := s.ssoActive()
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
-		return true
+		return true, false
 	}
 	if sso {
 		writeErr(w, 403, errPasswordClosed)
 	}
-	return sso
+	return sso, sso
 }
 
 // migrateAuthPassword runs at every start, before initSetupToken, but moves
@@ -1268,6 +1275,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sessCache.revoked(p.SessionID)
 	}
+	s.audit(r, p.actor(db.AuditEvent{Event: auditEventLogout, Outcome: db.AuditSuccess, SubjectUserID: &p.UserID}))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1381,13 +1389,17 @@ const dummyBcryptHash = "$2a$10$05/BfXCrdVj1uVazgZ0ufup48YWgCzzjVU/LkjctH/kOd4VI
 // right password gets 403; one who does not, the same reply as any wrong
 // password.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
-	if s.passwordClosed(w) {
+	if closed, sso := s.passwordClosedBy(w); closed {
+		if sso {
+			s.auditLimited(r, db.AuditEvent{Event: auditEventLogin, Outcome: db.AuditFailure, Reason: auditReasonSSOActive})
+		}
 		return
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		s.auditLimited(r, db.AuditEvent{Event: auditEventLogin, Outcome: db.AuditFailure, Reason: auditReasonRateLimited})
 		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
 		return
 	}
@@ -1428,14 +1440,19 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		hash = u.PasswordHash
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil || !hasPassword {
+		s.auditLogin(r, u, req.Username, db.AuditFailure, auditReasonBadCredentials)
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
 	tok, err := s.issueSession(r, version, u, jwtTTL, 0)
 	if err != nil {
+		if errors.Is(err, errAccountDisabled) {
+			s.auditLogin(r, u, req.Username, db.AuditFailure, auditReasonDisabled)
+		}
 		issueSessionFailed(w, err)
 		return
 	}
+	s.auditLogin(r, u, req.Username, db.AuditSuccess, "")
 	// Cleared only now: a correct password that still ends in 403 (disabled
 	// user) or 503 must not give the caller's IP a fresh budget for guessing
 	// another account's password.

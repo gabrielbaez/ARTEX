@@ -480,6 +480,11 @@ func claimString(claims map[string]json.RawMessage, name string) string {
 // See the file comment. The attempt is taken from the store first, so a state
 // works once whatever else is wrong with the request.
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	// Every outcome of this handler is a redirect to the login page; the audit
+	// event is written from it when the handler is done (auditOIDCCallback).
+	var subject int64 // the user the sign-in is about, once known
+	var counted bool  // the attempt was counted by the login limiter, which bounds what follows
+	defer func() { s.auditOIDCCallback(r, w.Header().Get("Location"), subject, counted) }()
 	if s.m.pg == nil {
 		s.oidcDeny(w, ssoErrUnavailable, "no data source")
 		return
@@ -500,6 +505,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcDeny(w, ssoErrRateLimited, "rate limited")
 		return
 	}
+	counted = true
 	q := r.URL.Query()
 	now := time.Now()
 	tx, ok := s.oidc.takeTx(q.Get("state"), now)
@@ -579,6 +585,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		if id, err := pg.DropOIDCRoles(idt.Issuer, idt.Subject); err != nil {
 			logSessionStoreError("dropping the roles of a denied sign-in", err)
 		} else if id != 0 {
+			subject = id
 			s.sessCache.revokedUser(id)
 		}
 		s.oidcFail(w, cookie, ssoErrGroups, "the groups claim grants no role")
@@ -596,6 +603,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// The sign-in replaced the user's provider roles: the sessions the user
 	// already has see them now, not after sessionRecheck.
+	subject = user.ID
 	s.sessCache.revokedUser(user.ID)
 	if user.DisabledAt != nil {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")

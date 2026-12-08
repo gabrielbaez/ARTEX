@@ -32,6 +32,10 @@ var wantApproverRoutes = []string{
 // They need the admin role. Moving a route out of this list is a downgrade:
 // review it.
 var wantAdminRoutes = []string{
+	"GET /api/admin/identity/audit",
+	"GET /api/admin/users",
+	"PATCH /api/admin/users/{id}",
+	"POST /api/admin/users/{id}/revoke-sessions",
 	"POST /api/agents",
 	"DELETE /api/agents/{key}",
 	"PATCH /api/agents/{key}",
