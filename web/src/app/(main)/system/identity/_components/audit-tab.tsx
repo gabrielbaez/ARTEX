@@ -51,7 +51,7 @@ export function AuditTab() {
     dispatch({ type: "request/started", key: "more" });
     try {
       const page = await api.identityAudit({ before: nextBefore, limit: AUDIT_PAGE_SIZE, event: filter });
-      dispatch({ type: "pageAppended", filter, page });
+      dispatch({ type: "pageAppended", filter, after: nextBefore, page });
     } catch (e) {
       dispatch({ type: "request/failed", key: "more", error: (e as Error).message });
       toast.error(t("Failed to load the audit log: {error}", { error: (e as Error).message }));

@@ -30,7 +30,7 @@ export type AuditAction =
   | RequestAction<AuditRequestKey>
   // A page carries the filter it was asked for, so one that arrives after the filter changed is dropped.
   | { type: "firstPageLoaded"; filter: string; page: IdentityAuditPage }
-  | { type: "pageAppended"; filter: string; page: IdentityAuditPage }
+  | { type: "pageAppended"; after: number; filter: string; page: IdentityAuditPage }
   | { type: "filterChanged"; filter: string };
 
 export function initAuditState(): AuditState {
@@ -46,7 +46,9 @@ export function auditReducer(state: AuditState, action: AuditAction): AuditState
       if (action.filter !== state.filter) return state;
       return { ...state, events: action.page.events, nextBefore: action.page.next_before };
     case "pageAppended": {
-      if (action.filter !== state.filter || state.events === null) return state;
+      // A page is appended only to the list it continues: one requested with an older cursor (the filter
+      // changed and changed back, or a refresh loaded a new first page meanwhile) would skip events.
+      if (action.filter !== state.filter || state.events === null || action.after !== state.nextBefore) return state;
       // An event that is already listed is not listed twice (a reload and a "Load more" can overlap).
       const seen = new Set(state.events.map((e) => e.id));
       const events = [...state.events, ...action.page.events.filter((e) => !seen.has(e.id))];

@@ -141,12 +141,25 @@ test("the first page replaces the list and sets the cursor", () => {
 
 test("load more appends, skips events already listed, and ends with a null cursor", () => {
   let s = auditReducer(initAuditState(), { type: "firstPageLoaded", filter: ALL_EVENTS, page: page([9, 8], 8) });
-  s = auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, page: page([8, 7, 6], null) });
+  s = auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, after: 8, page: page([8, 7, 6], null) });
   assert.deepEqual(
     s.events.map((e) => e.id),
     [9, 8, 7, 6],
   );
   assert.equal(s.nextBefore, null);
+});
+
+test("a page requested before a newer first page loaded is dropped, so no events are skipped", () => {
+  // Load more is pending for ids below 51 when the filter changes away and back and a refreshed first page
+  // (110..61) arrives: appending the old page would list 50.. after 61 and lose 60..51.
+  let s = auditReducer(initAuditState(), { type: "firstPageLoaded", filter: ALL_EVENTS, page: page([60, 51], 51) });
+  s = auditReducer(s, { type: "filterChanged", filter: "user.disabled" });
+  s = auditReducer(s, { type: "filterChanged", filter: ALL_EVENTS });
+  s = auditReducer(s, { type: "firstPageLoaded", filter: ALL_EVENTS, page: page([110, 61], 61) });
+  const before = s;
+  s = auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, after: 51, page: page([50, 49], 49) });
+  assert.equal(s, before);
+  assert.equal(s.nextBefore, 61);
 });
 
 test("changing the filter starts over; changing it to the same value does nothing", () => {
@@ -169,13 +182,13 @@ test("a page that answers an older filter is dropped", () => {
     [5],
   );
   const before = s;
-  s = auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, page: page([4], null) });
+  s = auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, after: 5, page: page([4], null) });
   assert.equal(s, before);
 });
 
 test("a page appended before any first page is dropped", () => {
   const s = initAuditState();
-  assert.equal(auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, page: page([1], null) }), s);
+  assert.equal(auditReducer(s, { type: "pageAppended", filter: ALL_EVENTS, after: 2, page: page([1], null) }), s);
 });
 
 test("load and more are tracked as separate requests", () => {
