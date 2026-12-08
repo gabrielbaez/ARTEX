@@ -18,15 +18,20 @@ import (
 // tools, the scheduler) passes no principal and is attributed as automated, and a
 // row from before the migration reads as legacy; neither is guessed to be a person.
 
-// humanActor is the person behind r: its session principal, or nil when there is
-// none (which is then treated like an automated caller, never as someone).
-func (s *Server) humanActor(r *http.Request) *Principal {
+// requireHumanActor is the person behind r, for a handler that records what a person
+// did. A caller with no session principal gives (nil, true): automated, never guessed to
+// be someone. When the session store cannot be read the request is answered 503 and ok is
+// false: the handler returns and does nothing, so an action a person took is never
+// recorded as automated work and no starter is lost. It is called first in the handler,
+// before anything is written.
+func (s *Server) requireHumanActor(w http.ResponseWriter, r *http.Request) (*Principal, bool) {
 	p, err := s.requestPrincipal(r)
 	if err != nil {
 		logSessionStoreError("reading the caller of a task action", err)
-		return nil
+		writeErr(w, 503, errDataSourceUnavailable)
+		return nil, false
 	}
-	return p
+	return p, true
 }
 
 // userIDPtr is the principal's user id for a database column; nil for no
