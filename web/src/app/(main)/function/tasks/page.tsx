@@ -45,6 +45,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { AttributionLabel } from "@/components/attribution-label";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -119,14 +120,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useDecideGate } from "@/hooks/use-current-user";
+import { useCurrentUser, useDecideGate } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import { createdByLabel, deleteDeniedTitle, isMine, splitDeletable, startedByLabel } from "@/lib/task-attribution";
 import type {
   Company,
   DeleteTaskOptions,
@@ -156,6 +159,7 @@ import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / progress / token changes.
 const POLL_MS = 10_000;
+const MINE_VALUES = ["0", "1"] as const;
 const MAX_SOURCE_TASKS = 8;
 
 // fmtDuration renders a run duration in seconds as a compact human string.
@@ -200,6 +204,19 @@ function deleteDetails(result: DeleteCounts): string[] {
   if (result.llm_records_deleted > 0)
     details.push(t("Deleted {count} LLM request/response records", { count: result.llm_records_deleted }));
   return details;
+}
+
+// skippedDeleteMessage reports the tasks a bulk delete left alone because the user is neither their
+// creator nor an admin.
+function skippedDeleteMessage(ids: string[]): string {
+  const head = ids
+    .slice(0, 5)
+    .map((id) => `#${id}`)
+    .join(", ");
+  return t("{count} tasks skipped: only the creator or an admin can delete them ({details})", {
+    count: ids.length,
+    details: ids.length > 5 ? `${head}…` : head,
+  });
 }
 
 function deleteSummary(result: DeleteTaskResult): string {
@@ -294,6 +311,10 @@ export default function TasksPage() {
   // The sidebar's company switcher: the server returns only the tasks scoped to it.
   const companyId = useActiveCompanyID();
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
+  // "My tasks" (?mine=1) keeps the tasks the signed-in user created or last started.
+  const [mineParam, setMineParam] = useQueryState("mine", "0", MINE_VALUES);
+  const mine = mineParam === "1";
+  const currentUser = useCurrentUser();
   const [state, dispatch] = React.useReducer(tasksPageReducer, undefined, () =>
     initTasksPageState(Math.floor(Date.now() / 1000)),
   );
@@ -345,6 +366,7 @@ export default function TasksPage() {
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase();
     return tasks.filter((t) => {
+      if (mine && !isMine(t, currentUser)) return false;
       if (statusFilter !== "all" && t.status !== statusFilter) return false;
       if (categoryFilter === UNCATEGORIZED_VALUE && t.category_id != null) return false;
       if (
@@ -362,7 +384,7 @@ export default function TasksPage() {
         t.id.toLowerCase().includes(q)
       );
     });
-  }, [tasks, query, statusFilter, categoryFilter]);
+  }, [tasks, query, statusFilter, categoryFilter, mine, currentUser]);
 
   const sortNowSec = sortField === "duration" ? nowSec : 0;
   const ordered = React.useMemo(() => {
@@ -383,7 +405,7 @@ export default function TasksPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: both filters intentionally reset pagination.
   React.useEffect(() => {
     dispatch({ type: "pagination/pageChanged", page: 1 });
-  }, [query, statusFilter, categoryFilter, sortField, sortDirection]);
+  }, [query, statusFilter, categoryFilter, mine, sortField, sortDirection]);
 
   const paginated = React.useMemo(
     () => ordered.slice((page - 1) * pageSize, page * pageSize),
@@ -605,8 +627,15 @@ export default function TasksPage() {
       const deleted: string[] = [];
       const failed: { id: string; message: string }[] = [];
       const warnings: string[] = [];
+      // The tasks the user may not delete are not sent: they are reported, and leave the selection.
+      // The server decides again, so a refusal (403) of one sent anyway is reported the same way.
+      const { deletable, skipped: notAllowed } = splitDeletable(
+        ids.map((id) => tasks.find((task) => task.id === id) ?? { id, created_by: null }),
+        currentUser,
+      );
+      const skipped = notAllowed.map((task) => task.id);
 
-      for (const id of ids) {
+      for (const id of deletable.map((task) => task.id)) {
         try {
           const r = await api.deleteTask(id, options);
           total.assets_deleted += r.assets_deleted;
@@ -618,9 +647,10 @@ export default function TasksPage() {
           if (r.cleanup_warning) warnings.push(`#${id}: ${r.cleanup_warning}`);
           deleted.push(id);
         } catch (e) {
-          failed.push({ id, message: (e as Error).message });
+          if (e instanceof ApiError && e.status === 403) skipped.push(id);
+          else failed.push({ id, message: (e as Error).message });
         }
-        onProgress(deleted.length + failed.length);
+        onProgress(deleted.length + failed.length + skipped.length);
       }
 
       if (deleted.length > 0) {
@@ -641,6 +671,10 @@ export default function TasksPage() {
           toast.success(summary);
         }
       }
+      if (skipped.length > 0) {
+        dispatch({ type: "tasksDeselected", ids: skipped });
+        toast.warning(skippedDeleteMessage(skipped));
+      }
       if (failed.length > 0) {
         const head = failed
           .slice(0, 3)
@@ -654,7 +688,7 @@ export default function TasksPage() {
       }
       load();
     },
-    [load],
+    [load, tasks, currentUser],
   );
 
   const selectedTasks = React.useMemo(() => tasks.filter((task) => selectedIds.has(task.id)), [tasks, selectedIds]);
@@ -847,6 +881,14 @@ export default function TasksPage() {
                   </SelectGroup>
                 </SelectContent>
               </Select>
+              <Label className="flex items-center gap-2 font-normal text-sm">
+                <Switch
+                  checked={mine}
+                  onCheckedChange={(checked) => setMineParam(checked ? "1" : "0")}
+                  aria-label={t("My tasks")}
+                />
+                {t("My tasks")}
+              </Label>
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
               </span>
@@ -904,7 +946,11 @@ export default function TasksPage() {
                     moving={movingCategory}
                     onMove={moveSelectedTasksCategory}
                   />
-                  <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
+                  <BulkDeleteTasksDialog
+                    ids={[...selectedIds]}
+                    skippedCount={splitDeletable(selectedTasks, currentUser).skipped.length}
+                    onDelete={deleteTasks}
+                  />
                 </>
               )}
               <ConcurrencySettingsDialog />
@@ -952,6 +998,8 @@ export default function TasksPage() {
                     <TableHead>{t("Name")}</TableHead>
                     <TableHead>{t("Description")}</TableHead>
                     <TableHead>{t("Goal")}</TableHead>
+                    <TableHead>{t("Created by")}</TableHead>
+                    <TableHead>{t("Started by")}</TableHead>
                     <SortableTaskHead
                       field="status"
                       label={t("Status")}
@@ -999,6 +1047,7 @@ export default function TasksPage() {
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
+                      deleteDenied={deleteDeniedTitle(task, currentUser)}
                       selected={selectedIds.has(task.id)}
                       onSelectedChange={toggleSelected}
                     />
@@ -1189,11 +1238,14 @@ const TaskRow = React.memo(function TaskRow({
   onRename,
   onTogglePinned,
   onArchive,
+  deleteDenied,
   selected,
   onSelectedChange,
 }: {
   task: Task;
   nowSec: number;
+  /** Why the signed-in user may not delete the task; undefined when they may. */
+  deleteDenied: string | undefined;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
   onRename: (task: Task, name: string) => Promise<void>;
@@ -1231,6 +1283,12 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell className="max-w-40 truncate text-muted-foreground" title={task.goal}>
         {task.goal}
+      </TableCell>
+      <TableCell className="max-w-36 text-xs">
+        <AttributionLabel value={createdByLabel(task)} />
+      </TableCell>
+      <TableCell className="max-w-36 text-xs">
+        <AttributionLabel value={startedByLabel(task)} />
       </TableCell>
       <TableCell>
         <StatusBadge domain="task" value={task.status} dot />
@@ -1322,7 +1380,7 @@ const TaskRow = React.memo(function TaskRow({
           <TaskControlButton task={task} onControl={onControl} />
           <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
           <TaskArchiveAction task={task} onArchive={onArchive} />
-          <DeleteTaskDialog task={task} onDelete={onDelete} />
+          <DeleteTaskDialog task={task} onDelete={onDelete} deniedReason={deleteDenied} />
         </div>
       </TableCell>
     </TableRow>
@@ -1811,8 +1869,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             }
           : await api.deleteTaskArchives(items.map((archive) => archive.id));
       const succeeded = result.items.filter((item) => item.ok).length;
-      const failed = result.items.length - succeeded;
+      const skipped = result.items.filter((item) => item.forbidden).length;
+      const failed = result.items.length - succeeded - skipped;
       if (succeeded > 0) toast.success(t("Queued {count} archives for permanent deletion", { count: succeeded }));
+      if (skipped > 0)
+        toast.warning(
+          t("{count} archives skipped: only the task's creator or an admin can delete them", { count: skipped }),
+        );
       if (failed > 0) toast.error(t("{count} archives could not be deleted", { count: failed }));
       afterAction();
     } catch (error) {
@@ -2209,9 +2272,12 @@ function DeleteOptionFields({
 function DeleteTaskDialog({
   task,
   onDelete,
+  deniedReason,
 }: {
   task: Task;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
+  /** Why the signed-in user may not delete it; the button is disabled with this as its tooltip. */
+  deniedReason?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
@@ -2232,6 +2298,21 @@ function DeleteTaskDialog({
       setDeleting(false);
     }
   };
+
+  if (deniedReason) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex">
+            <Button size="icon" variant="outline" aria-label={t("Delete task")} disabled>
+              <Trash2Icon className="text-destructive" />
+            </Button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{deniedReason}</TooltipContent>
+      </Tooltip>
+    );
+  }
 
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
@@ -2360,9 +2441,12 @@ function MoveTasksCategoryDialog({
 
 function BulkDeleteTasksDialog({
   ids,
+  skippedCount,
   onDelete,
 }: {
   ids: string[];
+  /** How many of the selected tasks the user may not delete; the delete skips and reports them. */
+  skippedCount: number;
   onDelete: (ids: string[], options: DeleteTaskOptions, onProgress: (done: number) => void) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -2406,6 +2490,13 @@ function BulkDeleteTasksDialog({
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {skippedCount > 0 && (
+          <p className="text-amber-600 text-xs dark:text-amber-500">
+            {t("{count} of them can only be deleted by their creator or an admin and will be skipped.", {
+              count: skippedCount,
+            })}
+          </p>
+        )}
         <div className="flex flex-wrap gap-1 text-muted-foreground text-xs">
           {ids.slice(0, 30).map((id) => (
             <code key={id} className="rounded bg-muted px-1.5 py-0.5 font-mono">

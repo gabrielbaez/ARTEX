@@ -24,6 +24,7 @@ import {
   interceptCardReducer,
 } from "@/components/_state/intercept-card.reducer";
 import { ApprovalDetail } from "@/components/approval-records";
+import { AttributionLabel } from "@/components/attribution-label";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
+import { activityActorLabel } from "@/lib/task-attribution";
 import type { Activity } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
@@ -87,7 +89,8 @@ type Group =
   | { type: "round"; key: number; label: string }
   | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
   | { type: "msg"; key: number; worker: string; steps: Activity[] }
-  | { type: "intercept"; key: number; step: Activity };
+  | { type: "intercept"; key: number; step: Activity }
+  | { type: "action"; key: number; step: Activity };
 
 function groupSteps(steps: Activity[], chat: boolean): Group[] {
   const out: Group[] = [];
@@ -101,6 +104,12 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     }
     if (s.kind === "intercept_request") {
       out.push({ type: "intercept", key: s.seq, step: s });
+      continue;
+    }
+    // What a person did to the task (pause, start, scope edit, ...) names who did it. Any other
+    // row of the system lane that a person wrote carries the same actor.
+    if (s.kind === "task_action" || (s.worker === "system" && s.actor_kind === "human")) {
+      out.push({ type: "action", key: s.seq, step: s });
       continue;
     }
     if (s.kind === "user" || s.kind === "intent") {
@@ -727,6 +736,22 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
 // the compact, grouped, expand-to-detail format — thinking, tool calls/results,
 // and (for the main agent) the human turns. Worker lane chips show only when the
 // view actually mixes agents.
+// ActionRow is one action on the task with its actor: a person's name, or "Automated" when no
+// person did it.
+function ActionRow({ step }: { step: Activity }) {
+  const actor = activityActorLabel(step);
+  return (
+    <div className="flex items-center gap-2 px-2 py-1 text-xs">
+      <UserIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      <AttributionLabel value={actor} className="max-w-48 shrink-0 font-medium" />
+      <span className="min-w-0 flex-1 truncate" title={step.summary}>
+        {step.summary}
+      </span>
+      <ActivityTime ts={step.ts} />
+    </div>
+  );
+}
+
 function ExecView({
   activity,
   taskId,
@@ -775,6 +800,8 @@ function ExecView({
           />
         ) : g.type === "intercept" ? (
           <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
+        ) : g.type === "action" ? (
+          <ActionRow key={"ac" + g.key} step={g.step} />
         ) : (
           <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
         ),
