@@ -107,6 +107,16 @@ type Server struct {
 
 	readyPG readyCache
 
+	// settingsMu serializes every read-modify-write of the global LLM/agent state:
+	// putSettings (partial settings merge, then applyLLM), and the other handlers
+	// that read llmCfg or the active profile and call applyLLM. Without it two
+	// of them can interleave and the later applyLLM installs a stale config.
+	// Lock order: settingsMu is outermost; concMu and cfgMu may be taken inside it,
+	// and nothing holding either may take settingsMu. Not reentrant: applyLLM and
+	// the helpers it calls must not take it. Hold it only for state and database
+	// work, never while reading a request body or other client-paced I/O.
+	settingsMu sync.Mutex
+
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
@@ -547,6 +557,8 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 // saving or activating a profile takes effect without a restart. Best-effort:
 // logs on failure and leaves the running engine untouched.
 func (s *Server) reapplyActiveProfile() {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	cfg, ok := s.loadLLMConfig()
 	if !ok {
 		return
@@ -1667,13 +1679,20 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	s.invalidateProfileAgents()
 	// Build the runtime provider from the complete persisted configuration.
 	// This also keeps global and profile-bound calls on the same settings.
+	s.settingsMu.Lock()
 	var ok bool
-	if cfg, ok = s.loadLLMConfig(); !ok {
+	cfg, ok = s.loadLLMConfig()
+	var applyErr error
+	if ok {
+		applyErr = s.applyLLM(cfg)
+	}
+	s.settingsMu.Unlock()
+	if !ok {
 		writeErr(w, 500, "saved provider is unavailable")
 		return
 	}
-	if err := s.applyLLM(cfg); err != nil {
-		writeErr(w, 400, "provider init failed: "+err.Error())
+	if applyErr != nil {
+		writeErr(w, 400, "provider init failed: "+applyErr.Error())
 		return
 	}
 	log.Printf("[engine] LLM configured via UI: %s / %s", cfg.Provider(), cfg.Model)
@@ -4233,6 +4252,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Taken after the body is read: the read is paced by the client and must not
+	// hold the lock that setLLM, profile saves and proxy changes wait on.
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	// Validated before any other field is written, so a bad value changes nothing.
 	var noise egress.Profile
 	if req.NoiseProfile != nil {
