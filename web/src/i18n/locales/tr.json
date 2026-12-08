@@ -2869,5 +2869,7 @@
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
   "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
-  "You don't have permission": "Bu işlem için yetkiniz yok"
+  "You don't have permission": "Bu işlem için yetkiniz yok",
+  "Only approvers can decide": "Yalnızca onaylayıcılar karar verebilir",
+  "Only admins can add rules": "Yalnızca yöneticiler kural ekleyebilir"
 }

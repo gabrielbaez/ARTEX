@@ -6,6 +6,7 @@ import { ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useDecideGate } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
@@ -18,6 +19,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
   const [busy, setBusy] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
+  const { canDecide, title: decideTitle } = useDecideGate();
 
   useEffect(() => {
     let live = true;
@@ -88,7 +90,8 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
             <Button
               size="xs"
               variant="outline"
-              disabled={busy}
+              disabled={busy || !canDecide}
+              title={decideTitle}
               aria-label={t("Approve {value}", { value: target.label })}
               onClick={() => void approve([target])}
             >
@@ -98,7 +101,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         ))}
       </div>
       {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
+        <Button size="xs" disabled={busy || !canDecide} title={decideTitle} onClick={() => void approve(pending)}>
           {t("Approve all")}
         </Button>
       )}
