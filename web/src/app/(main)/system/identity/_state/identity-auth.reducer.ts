@@ -190,6 +190,9 @@ export function identityAuthReducer(state: IdentityAuthState, action: IdentityAu
       };
     }
     case "fieldChanged": {
+      // The form is locked while a save is in flight: the save's answer replaces the form, so an edit made
+      // meanwhile would be lost without having been sent.
+      if (state.requests.save.pending) return state;
       const { [action.field]: _cleared, ...errors } = state.errors;
       return { ...state, form: { ...state.form, [action.field]: action.value }, errors };
     }
