@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -50,21 +51,66 @@ func (s *Server) requireTaskDeleter(w http.ResponseWriter, r *http.Request, crea
 	return false
 }
 
-// archivedTaskCreator is the creator of the task an archive belongs to, read
-// from the task row (kept as a stub while the task is archived). found is false
-// when there is no such archive, so the caller's own not-found answer applies; a
-// task row that cannot be read counts as no creator, which only an admin passes.
-func (s *Server) archivedTaskCreator(archiveID int64) (creator int64, found bool) {
-	archive, err := s.m.pg.GetTaskArchive(archiveID)
-	if err != nil || archive == nil {
-		return 0, false
+// errNoSuchTask: no task row (in memory or stored) has the id.
+var errNoSuchTask = errors.New("task not found")
+
+// taskCreatorForDelete is the creator of task id (0 = none recorded): from the
+// loaded task, else from its tasks row, so a task that is not in memory (archived,
+// not loaded yet, a restart race) is judged by what is stored and not waved through.
+// It fails closed: errNoSuchTask when no row exists, another error when the row
+// cannot be read. The caller answers 404 and 503 and never deletes on either.
+func (s *Server) taskCreatorForDelete(id string) (int64, error) {
+	if t, ok := s.m.Task(id); ok {
+		return t.CreatedByUserID, nil
 	}
-	var id sql.NullInt64
-	switch err := s.m.pg.QueryRow(`SELECT created_by_user_id FROM tasks WHERE id=$1`, archive.TaskID).Scan(&id); {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, errNoSuchTask
+	}
+	return s.storedCreator(n)
+}
+
+// storedCreator reads tasks.created_by_user_id (stub rows of archived tasks
+// included); errNoSuchTask when there is no row.
+func (s *Server) storedCreator(taskID int64) (int64, error) {
+	var creator sql.NullInt64
+	switch err := s.m.pg.QueryRow(`SELECT created_by_user_id FROM tasks WHERE id=$1`, taskID).Scan(&creator); {
 	case err == nil:
+		return creator.Int64, nil
 	case errors.Is(err, sql.ErrNoRows):
+		return 0, errNoSuchTask
 	default:
-		log.Printf("[tasks] reading the creator of archived task %d: %v", archive.TaskID, err)
+		log.Printf("[tasks] reading the creator of task %d: %v", taskID, err)
+		return 0, err
 	}
-	return id.Int64, true
+}
+
+// writeDeleteLookupError answers a taskCreatorForDelete / archivedTaskCreator
+// failure: 404 for a missing task or archive, 503 for an unreadable store.
+func writeDeleteLookupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNoSuchTask) || errors.Is(err, db.ErrTaskArchiveNotFound) {
+		writeErr(w, 404, err.Error())
+		return
+	}
+	writeErr(w, 503, errDataSourceUnavailable)
+}
+
+// archivedTaskCreator is the creator of the task an archive belongs to, read from
+// the task row (kept as a stub while the task is archived). A missing archive is
+// db.ErrTaskArchiveNotFound and an unreadable store another error; a task row that
+// is gone leaves no creator, which only an admin passes.
+func (s *Server) archivedTaskCreator(archiveID int64) (int64, error) {
+	archive, err := s.m.pg.GetTaskArchive(archiveID)
+	if err != nil {
+		log.Printf("[tasks] reading archive %d: %v", archiveID, err)
+		return 0, err
+	}
+	if archive == nil {
+		return 0, db.ErrTaskArchiveNotFound
+	}
+	creator, err := s.storedCreator(archive.TaskID)
+	if errors.Is(err, errNoSuchTask) {
+		return 0, nil
+	}
+	return creator, err
 }

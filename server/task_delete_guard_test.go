@@ -99,10 +99,48 @@ func TestDeleteTaskGuardMatrix(t *testing.T) {
 		t.Errorf("starter who is not the creator: status %d %s, task exists=%v; want 403 and kept", code, body, e.exists(task))
 	}
 
-	// A task that does not exist is not "someone else's": the guard stays out of
-	// the way and the delete answers as it always did.
-	if code, body := e.do("DELETE", "/api/tasks/999999999", "", e.other); code == 403 {
-		t.Errorf("deleting a missing task: status %d %s, want no refusal", code, body)
+	// A task that is not loaded in memory (archived, not loaded yet, a restart
+	// race) is judged by its stored row, not waved through.
+	unloaded := func(desc string, creator func(string) *Task) *Task {
+		task := creator(desc)
+		n, _ := strconv.ParseInt(task.ID, 10, 64)
+		e.s.m.forgetTask(task.ID, n)
+		if e.exists(task) {
+			t.Fatalf("setup: task %s is still loaded", task.ID)
+		}
+		return task
+	}
+	stored := func(task *Task) bool {
+		n, _ := strconv.ParseInt(task.ID, 10, 64)
+		got, err := e.s.m.pg.GetTask(n)
+		return err == nil && got != nil
+	}
+	for _, c := range []struct {
+		name  string
+		who   string
+		make  func(string) *Task
+		allow bool
+	}{
+		{"another operator, task not in memory", e.other, e.owned, false},
+		{"legacy task not in memory, operator", e.creator, e.legacy, false},
+		{"creator, task not in memory", e.creator, e.owned, true},
+		{"admin, legacy task not in memory", e.admin, e.legacy, true},
+	} {
+		task := unloaded(c.name, c.make)
+		code, body := e.do("DELETE", "/api/tasks/"+task.ID, "", c.who)
+		switch {
+		case !c.allow && (code != 403 || strings.TrimSpace(body) != `{"error":"Forbidden"}` || !stored(task)):
+			t.Errorf("%s: status %d %s, stored=%v; want the fixed 403 and the row kept", c.name, code, body, stored(task))
+		case c.allow && (code != 200 || stored(task)):
+			t.Errorf("%s: status %d %s, stored=%v; want 200 and the row gone", c.name, code, body, stored(task))
+		}
+	}
+
+	// No such task at all is a 404 for everyone, not a silent success.
+	for _, who := range []string{e.other, e.admin} {
+		if code, body := e.do("DELETE", "/api/tasks/999999999", "", who); code != 404 {
+			t.Errorf("deleting a task that does not exist: status %d %s, want 404", code, body)
+		}
 	}
 }
 
@@ -136,6 +174,15 @@ func TestDeleteArchiveGuard(t *testing.T) {
 		if (c.allow && code != 202) || (!c.allow && (code != 403 || strings.TrimSpace(body) != `{"error":"Forbidden"}`)) || state(aid) != want {
 			t.Errorf("archive delete, %s: status %d %s, state %q; want allow=%v and state %q", c.name, code, body, state(aid), c.allow, want)
 		}
+	}
+
+	// A missing archive is a 404 for the single call and an item error in bulk, never a deletion.
+	if code, body := e.do("DELETE", "/api/task-archives/999999999", "", e.admin); code != 404 {
+		t.Errorf("deleting a missing archive: status %d %s, want 404", code, body)
+	}
+	if code, resp := e.do("POST", "/api/task-archives/delete/batch", `{"archive_ids":[999999999]}`, e.other); code != 202 ||
+		!strings.Contains(resp, `"ok":false`) || strings.Contains(resp, `"forbidden"`) {
+		t.Errorf("bulk delete of a missing archive: %d %s, want one failed, not forbidden, item", code, resp)
 	}
 
 	// Bulk, as the creator: own task goes, another's and a legacy one are reported.

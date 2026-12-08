@@ -604,7 +604,12 @@ func (s *Server) queueTaskArchiveDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Deleting an archive removes the task: the same rule as deleting the task.
-	if creator, found := s.archivedTaskCreator(id); found && !s.requireTaskDeleter(w, r, creator) {
+	creator, err := s.archivedTaskCreator(id)
+	if err != nil {
+		writeDeleteLookupError(w, err)
+		return
+	}
+	if !s.requireTaskDeleter(w, r, creator) {
 		return
 	}
 	item, err := s.m.pg.QueueTaskArchiveDelete(id)
@@ -684,7 +689,17 @@ func (s *Server) queueTaskArchiveActionBatch(w http.ResponseWriter, r *http.Requ
 	items := make([]archiveBatchItem, 0, len(ids))
 	for _, id := range ids {
 		if action == "delete" {
-			if creator, found := s.archivedTaskCreator(id); found && !canDeleteTask(caller, creator) {
+			// Fail closed: an archive that is missing or whose creator cannot be read
+			// is reported and left alone.
+			creator, err := s.archivedTaskCreator(id)
+			switch {
+			case errors.Is(err, pgdb.ErrTaskArchiveNotFound):
+				items = append(items, archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, Error: err.Error()})
+				continue
+			case err != nil:
+				items = append(items, archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, Error: errDataSourceUnavailable})
+				continue
+			case !canDeleteTask(caller, creator):
 				items = append(items, archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, Error: errDeleteForbiddenItem, Forbidden: true})
 				continue
 			}
