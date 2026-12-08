@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/ghidra"
 )
 
 // A child process spawned after startup must not see the startup secrets, while
@@ -54,6 +57,54 @@ func TestScrubSecretEnvClearsBedrockGatewayCredentials(t *testing.T) {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s is still set after ScrubSecretEnv", k)
 		}
+	}
+}
+
+// The sandbox runner token authenticates the server to the runner. main reads it
+// before New, so no later reader needs it, and an agent shell must not inherit it.
+func TestScrubSecretEnvClearsRunnerToken(t *testing.T) {
+	for _, k := range secretEnv {
+		t.Setenv(k, os.Getenv(k))
+	}
+	// Set independently of secretEnv so the test catches a missing entry.
+	t.Setenv("ARTEX_RUNNER_TOKEN", "synthetic-runner-token")
+
+	ScrubSecretEnv()
+
+	if _, ok := os.LookupEnv("ARTEX_RUNNER_TOKEN"); ok {
+		t.Error("ARTEX_RUNNER_TOKEN is still set after ScrubSecretEnv")
+	}
+}
+
+// The Ghidra tools read ARTEX_GHIDRA_API_KEY on every call, so the scrub must not
+// take it from them: it is captured first, and clients built afterwards still
+// send it while child processes no longer inherit it.
+func TestScrubSecretEnvKeepsGhidraKeyForTools(t *testing.T) {
+	for _, k := range secretEnv {
+		t.Setenv(k, os.Getenv(k))
+	}
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	// Set independently of secretEnv so the test catches a missing entry.
+	t.Setenv("ARTEX_GHIDRA_API_KEY", "synthetic-ghidra-key")
+	t.Cleanup(func() { os.Unsetenv("ARTEX_GHIDRA_API_KEY"); ghidra.CaptureEnv() })
+
+	ghidra.CaptureEnv()
+	ScrubSecretEnv()
+
+	if _, ok := os.LookupEnv("ARTEX_GHIDRA_API_KEY"); ok {
+		t.Error("ARTEX_GHIDRA_API_KEY is still set after ScrubSecretEnv")
+	}
+	if _, err := ghidra.FromEnv().Health(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer synthetic-ghidra-key" {
+		t.Errorf("Authorization after scrub = %q, want the captured key", auth)
 	}
 }
 

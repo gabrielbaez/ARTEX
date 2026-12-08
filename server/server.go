@@ -29,6 +29,7 @@ import (
 	"github.com/Autumn-27/artex/archivestore"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/ghidra"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
@@ -106,6 +107,16 @@ type Server struct {
 	concMu sync.Mutex
 
 	readyPG readyCache
+
+	// settingsMu serializes every read-modify-write of the global LLM/agent state:
+	// putSettings (partial settings merge, then applyLLM), and the other handlers
+	// that read llmCfg or the active profile and call applyLLM. Without it two
+	// of them can interleave and the later applyLLM installs a stale config.
+	// Lock order: settingsMu is outermost; concMu and cfgMu may be taken inside it,
+	// and nothing holding either may take settingsMu. Not reentrant: applyLLM and
+	// the helpers it calls must not take it. Hold it only for state and database
+	// work, never while reading a request body or other client-paced I/O.
+	settingsMu sync.Mutex
 
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
@@ -362,6 +373,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// restoring runtimes resumes workers that run shells, and MCP discovery starts
 	// stdio servers.
 	if s.scrubSecrets {
+		ghidra.CaptureEnv() // read per tool call; keep the key after the scrub
 		ScrubSecretEnv()
 	}
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
@@ -548,6 +560,8 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 // saving or activating a profile takes effect without a restart. Best-effort:
 // logs on failure and leaves the running engine untouched.
 func (s *Server) reapplyActiveProfile() {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	cfg, ok := s.loadLLMConfig()
 	if !ok {
 		return
@@ -1174,7 +1188,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	securedAPI := cors(s.requireAuth(mux, s.requirePerm(mux)))
+	securedAPI := s.cors(s.requireAuth(mux, s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Posture is a live security snapshot, and everything under /api/auth/
 		// is about one session or one user (a token, who is signed in, whether a
@@ -1697,13 +1711,20 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	s.invalidateProfileAgents()
 	// Build the runtime provider from the complete persisted configuration.
 	// This also keeps global and profile-bound calls on the same settings.
+	s.settingsMu.Lock()
 	var ok bool
-	if cfg, ok = s.loadLLMConfig(); !ok {
+	cfg, ok = s.loadLLMConfig()
+	var applyErr error
+	if ok {
+		applyErr = s.applyLLM(cfg)
+	}
+	s.settingsMu.Unlock()
+	if !ok {
 		writeErr(w, 500, "saved provider is unavailable")
 		return
 	}
-	if err := s.applyLLM(cfg); err != nil {
-		writeErr(w, 400, "provider init failed: "+err.Error())
+	if applyErr != nil {
+		writeErr(w, 400, "provider init failed: "+applyErr.Error())
 		return
 	}
 	log.Printf("[engine] LLM configured via UI: %s / %s", cfg.Provider(), cfg.Model)
@@ -4267,6 +4288,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Taken after the body is read: the read is paced by the client and must not
+	// hold the lock that setLLM, profile saves and proxy changes wait on.
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	// Validated before any other field is written, so a bad value changes nothing.
 	var noise egress.Profile
 	if req.NoiseProfile != nil {
@@ -4997,16 +5022,16 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 // cross-origin session, but it was still the wrong default for an authenticated
 // API. The loopback exception only reflects a loopback Origin against a
 // loopback target, so a remote page cannot read the API through it.
-func cors(next http.Handler) http.Handler {
+func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := origin != "" && (originMatchesRequest(r) || loopbackOrigin(r))
+		allowed := origin != "" && (s.originMatchesRequest(r) || loopbackOrigin(r))
 		if origin != "" {
 			w.Header().Add("Vary", "Origin")
 		}
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(204)

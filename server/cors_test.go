@@ -13,7 +13,7 @@ import (
 // authenticated API.
 func TestCorsOnlyAllowsSameOrigin(t *testing.T) {
 	reached := false
-	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := (&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
 		w.WriteHeader(200)
 	}))
@@ -69,8 +69,55 @@ func TestCorsOnlyAllowsSameOrigin(t *testing.T) {
 	}
 }
 
+// The loopback dev console sends PATCH to routes that are registered as PATCH,
+// so the preflight must list it.
+func TestCorsPreflightAllowsPatch(t *testing.T) {
+	h := (&Server{}).cors(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	r := httptest.NewRequest(http.MethodOptions, "http://localhost:8787/api/tasks/1", nil)
+	r.Header.Set("Origin", "http://localhost:3000")
+	r.Header.Set("Access-Control-Request-Method", http.MethodPatch)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if got := w.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, http.MethodPatch) {
+		t.Fatalf("Access-Control-Allow-Methods = %q, want it to list PATCH", got)
+	}
+}
+
+// Behind a TLS-terminating proxy the browser's Origin is https while the backend
+// sees plain http. The scheme may be taken from X-Forwarded-Proto only when the
+// peer is a trusted proxy; any other peer can send that header itself.
+func TestCorsOriginSchemeBehindTLSProxy(t *testing.T) {
+	s := &Server{trustedProxies: mustTrusted(t, "10.0.0.0/8")}
+	cases := []struct {
+		name      string
+		peer      string
+		forwarded string
+		origin    string
+		want      bool
+	}{
+		{"trusted proxy, https origin", "10.0.0.5:4000", "https", "https://example.com", true},
+		{"trusted proxy, http origin", "10.0.0.5:4000", "https", "http://example.com", false},
+		{"untrusted peer forging https", "203.0.113.9:4000", "https", "https://example.com", false},
+		{"untrusted peer, plain http", "203.0.113.9:4000", "", "http://example.com", true},
+		{"trusted proxy without the header", "10.0.0.5:4000", "", "https://example.com", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "http://example.com/api/tasks", nil)
+			r.RemoteAddr = tc.peer
+			r.Header.Set("Origin", tc.origin)
+			if tc.forwarded != "" {
+				r.Header.Set("X-Forwarded-Proto", tc.forwarded)
+			}
+			if got := s.originMatchesRequest(r); got != tc.want {
+				t.Fatalf("originMatchesRequest = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
-	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := (&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	}))
 	r := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
@@ -90,7 +137,7 @@ func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
 // though the origin differs. A remote page, or a loopback page against a
 // remote API host, must stay refused.
 func TestCorsAllowsLoopbackDevOrigin(t *testing.T) {
-	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := (&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	}))
 	cases := []struct {
