@@ -5,6 +5,7 @@ import { PlusIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { useDecideGate } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import type { AssetInterceptKind, AssetInterceptRuleInput } from "@/lib/types";
 
@@ -27,6 +28,7 @@ export const ASSET_INTERCEPT_KIND_OPTIONS: {
 
 // AssetInterceptRulesEditor is a controlled multi-row editor for block/allow rules (block/allow +
 // type + match content + note), with no built-in persistence — the parent decides when to submit.
+// An allow rule widens what the task may reach, so only an approver can pick it; the server enforces the same.
 export function AssetInterceptRulesEditor({
   value,
   onChange,
@@ -34,6 +36,7 @@ export function AssetInterceptRulesEditor({
   value: AssetInterceptRuleInput[];
   onChange: (v: AssetInterceptRuleInput[]) => void;
 }) {
+  const { canDecide, title: decideTitle } = useDecideGate();
   function update(i: number, patch: Partial<AssetInterceptRuleInput>) {
     onChange(value.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   }
@@ -54,10 +57,13 @@ export function AssetInterceptRulesEditor({
               size="sm"
               className="w-[84px] shrink-0"
               value={r.action}
+              title={canDecide ? undefined : decideTitle}
               onChange={(e) => update(i, { action: e.target.value as "block" | "allow" })}
             >
               <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
-              <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+              <NativeSelectOption value="allow" disabled={!canDecide}>
+                {t("Allow")}
+              </NativeSelectOption>
             </NativeSelect>
             <NativeSelect
               size="sm"

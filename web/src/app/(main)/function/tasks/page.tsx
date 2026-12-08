@@ -120,6 +120,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useDecideGate } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -3198,6 +3199,10 @@ function CreateTaskSheet({
     credentials,
   } = form;
   const { profiles, companies } = state.options;
+  // Turning the target gate off and allow rules widen what the task may reach: approvers only. A template can
+  // bring allow rules in, so the Create button checks them too.
+  const { canDecide, title: decideTitle } = useDecideGate();
+  const needsApprover = !canDecide && interceptRules.some((r) => r.action === "allow" && r.pattern.trim() !== "");
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
@@ -3615,12 +3620,15 @@ function CreateTaskSheet({
                   <NativeSelect
                     id="target-gate-mode"
                     className="w-72"
+                    title={decideTitle}
                     value={targetGateMode}
                     onChange={(e) => setField({ targetGateMode: e.target.value as "auto" | "on" | "off" })}
                   >
                     <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
                     <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
-                    <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
+                    <NativeSelectOption value="off" disabled={!canDecide}>
+                      {t("Off (no target approvals)")}
+                    </NativeSelectOption>
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3645,7 +3653,11 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button
+            onClick={createTask}
+            disabled={creating || uploading || needsApprover}
+            title={needsApprover ? decideTitle : undefined}
+          >
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>
