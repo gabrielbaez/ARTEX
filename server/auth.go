@@ -318,6 +318,7 @@ func (s *Server) checkSession(token string) (*Principal, error) {
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
 		return nil, nil
 	}
+	s.refreshPasswordVersion()
 	claims, ok := verifiedClaims(token, s.jwtKey, s.pwdVersion.Load())
 	if !ok {
 		return nil, nil
@@ -790,6 +791,42 @@ func (s *Server) passwordVersionKey() string {
 	return authPwdVersionKey
 }
 
+// refreshPasswordVersion reads auth.password_version again, at most once per
+// sessionRecheck, and raises the version this process holds when another
+// process (artex -identity-recover, reset-password.sh) bumped it: the tokens
+// without a session row, which only the version can end, then stop working
+// without a restart. A failed or missing read changes nothing, and the version
+// never goes down, so a read that began before a password change cannot undo it.
+func (s *Server) refreshPasswordVersion() { s.recheckPasswordVersion(false) }
+
+// forceRefreshPasswordVersion is refreshPasswordVersion without the wait, for
+// the moment before a token is signed: a token bound to a version another
+// process has already raised would be refused on its first request.
+func (s *Server) forceRefreshPasswordVersion() { s.recheckPasswordVersion(true) }
+
+func (s *Server) recheckPasswordVersion(force bool) {
+	if s.sessions != nil || s.m == nil || s.m.pg == nil { // s.sessions: a store that is not the database
+		return
+	}
+	now, last := time.Now().UnixNano(), s.pwdChecked.Load()
+	if force {
+		s.pwdChecked.Store(now)
+	} else if now-last < int64(sessionRecheck) || !s.pwdChecked.CompareAndSwap(last, now) {
+		return
+	}
+	raw, ok, err := s.m.pg.GetSetting(s.passwordVersionKey())
+	if err != nil || !ok {
+		return
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	for err == nil {
+		cur := s.pwdVersion.Load()
+		if n <= cur || s.pwdVersion.CompareAndSwap(cur, n) {
+			return
+		}
+	}
+}
+
 // applyPasswordVersion records a version that was just committed.
 func (s *Server) applyPasswordVersion(n int64) {
 	s.pwdVersion.Store(n)
@@ -1176,7 +1213,8 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	s.setupMu.Unlock()
 	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
-	tok, err := s.issueSession(r, version, u, jwtTTL, 0)
+	s.forceRefreshPasswordVersion()
+	tok, err := s.issueSession(r, s.pwdVersion.Load(), u, jwtTTL, 0)
 	if err != nil {
 		issueSessionFailed(w, err)
 		return
@@ -1385,7 +1423,9 @@ func (s *Server) passwordChangeReset(r *http.Request) {
 
 // sessionVersion returns the password version a new session is bound to. A
 // version that could not be read is read again here, and ok is false when that
-// fails too: no session is issued then.
+// fails too: no session is issued then. The version is also read from the
+// database without the recheck wait, so a recovery that just ran in another
+// process does not leave the new session bound to the version it ended.
 func (s *Server) sessionVersion() (version int64, ok bool) {
 	if s.pwdState.Load() == pwdUnreadable {
 		s.loadPasswordVersion()
@@ -1393,6 +1433,7 @@ func (s *Server) sessionVersion() (version int64, ok bool) {
 	if s.pwdState.Load() == pwdUnreadable {
 		return 0, false
 	}
+	s.forceRefreshPasswordVersion()
 	return s.pwdVersion.Load(), true
 }
 

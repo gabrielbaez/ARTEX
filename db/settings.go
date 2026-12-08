@@ -137,17 +137,40 @@ func commitPasswordTx(tx *sql.Tx, username, hash, versionKey, mirrorKey string) 
 	if n == 0 {
 		return 0, errUserNotFound(username)
 	}
-	if mirrorKey != "" {
-		sealed, err := sealSetting(mirrorKey, hash)
-		if err != nil {
-			return 0, err
-		}
-		if _, err := tx.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, mirrorKey, sealed); err != nil {
-			return 0, err
-		}
+	if err := mirrorPasswordHash(tx, mirrorKey, hash); err != nil {
+		return 0, err
 	}
+	version, err := bumpPasswordVersion(tx, versionKey)
+	if err != nil {
+		return 0, err
+	}
+	if err := revokeSessionsOf(tx, username); err != nil {
+		return 0, err
+	}
+	return version, tx.Commit()
+}
+
+// mirrorPasswordHash writes hash, sealed, to the setting mirrorKey in tx (see
+// RotatePassword); nothing when mirrorKey is empty.
+func mirrorPasswordHash(tx *sql.Tx, mirrorKey, hash string) error {
+	if mirrorKey == "" {
+		return nil
+	}
+	sealed, err := sealSetting(mirrorKey, hash)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`
+INSERT INTO settings(key, value) VALUES ($1, $2)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, mirrorKey, sealed)
+	return err
+}
+
+// bumpPasswordVersion increments the monotonic password version stored under
+// versionKey (1 when none is stored) in tx and returns it. A token is accepted
+// only while it carries the current version, so this ends every token issued
+// before it, including those without a session row.
+func bumpPasswordVersion(tx *sql.Tx, versionKey string) (int64, error) {
 	var raw string
 	if err := tx.QueryRow(`
 INSERT INTO settings(key, value) VALUES ($1, '1')
@@ -156,14 +179,7 @@ SET value = (settings.value::bigint + 1)::text, updated_at = now()
 RETURNING value`, versionKey).Scan(&raw); err != nil {
 		return 0, err
 	}
-	version, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	if err := revokeSessionsOf(tx, username); err != nil {
-		return 0, err
-	}
-	return version, tx.Commit()
+	return strconv.ParseInt(raw, 10, 64)
 }
 
 // revokeSessionsOf revokes every active session of username (any letter

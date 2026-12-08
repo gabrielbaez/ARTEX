@@ -126,6 +126,8 @@ func run() int {
 		rotateSecrets       = flag.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
 		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
 		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
+		// Host recovery from a single sign-on setup nobody can sign in through.
+		identityRecover = flag.Bool("identity-recover", false, "turn single sign-on off (the active provider becomes the draft), sign every session out, reset the ARTEX password to a new random one printed once to stdout, and exit")
 		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
 		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
@@ -134,6 +136,9 @@ func run() int {
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
+	}
+	if *identityRecover {
+		return runIdentityRecover(os.Stdout)
 	}
 	if *exportEgressGuardScope {
 		return runExportEgressGuardScope(*exportEgressGuardTasks, os.Stdout)
@@ -449,6 +454,29 @@ func runRotateSecrets(oldPath, newPath string) int {
 		return 1
 	}
 	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "auth_password_version", pwdVer)
+	return 0
+}
+
+// runIdentityRecover is `artex -identity-recover`: server.RecoverIdentity
+// against the configured database, with no HTTP server. The new ARTEX password
+// goes to out and nowhere else; only a fixed line is logged.
+func runIdentityRecover(out io.Writer) int {
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		slog.Error("[identity-recover] database DSN unavailable", "err", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		slog.Error("[identity-recover] open database failed", "err", err)
+		return 1
+	}
+	defer pg.Close()
+	if err := server.RecoverIdentity(pg, out); err != nil {
+		slog.Error("[identity-recover] recovery failed", "err", err)
+		return 1
+	}
+	slog.Info("[identity-recover] completed")
 	return 0
 }
 
