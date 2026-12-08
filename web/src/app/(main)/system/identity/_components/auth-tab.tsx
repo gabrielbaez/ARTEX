@@ -289,13 +289,15 @@ export function AuthTab() {
                 void save(false);
               }}
             >
-              <DraftFields
-                form={form}
-                errors={errors}
-                secretSet={secretSet}
-                secretRequired={needSecret}
-                onChange={(field, value) => dispatch({ type: "fieldChanged", field, value })}
-              />
+              <fieldset disabled={requests.save.pending} className="contents">
+                <DraftFields
+                  form={form}
+                  errors={errors}
+                  secretSet={secretSet}
+                  secretRequired={needSecret}
+                  onChange={(field, value) => dispatch({ type: "fieldChanged", field, value })}
+                />
+              </fieldset>
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" disabled={requests.save.pending || (draft !== null && !dirty)}>
                   {requests.save.pending && <Loader2Icon className="animate-spin" />}
