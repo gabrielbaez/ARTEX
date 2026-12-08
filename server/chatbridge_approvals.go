@@ -180,9 +180,11 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	}
 	verb := map[bool]string{true: "Allowed", false: "Blocked"}[allow]
 	var outcome string
-	err = s.m.interceptor.Decide(a.PendingID, allow, by, "chat "+req.Kind+":"+req.ChatID)
+	// A chat user is not an ARTEX account: no user id.
+	err = s.m.interceptor.DecideAs(a.PendingID, allow, by, "chat "+req.Kind+":"+req.ChatID, nil)
 	switch {
 	case err == nil:
+		s.auditInterceptDecisionFromChat(a.PendingID, allow, by, "chat_"+req.Kind)
 		outcome = verb + " by " + bridgeUserLabel(req) + "."
 		log.Printf("%s user %s in chat %s %s approval request %d", tag, req.UserID, req.ChatID, strings.ToLower(verb), a.PendingID)
 	case errors.Is(err, intercept.ErrAlreadyDecided):

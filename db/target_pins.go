@@ -151,19 +151,29 @@ func (d *DB) RevokeTargetPin(scope TargetScopeRef, pinID int64) (*TargetPin, err
 // (revoked_by_user_id; nil when no signed-in user did). The reason stays
 // "operator": it says a person revoked it, not which one.
 func (d *DB) RevokeTargetPinBy(scope TargetScopeRef, pinID int64, by *int64) (*TargetPin, error) {
+	p, _, err := d.RevokeActiveTargetPin(scope, pinID, by)
+	return p, err
+}
+
+// RevokeActiveTargetPin is RevokeTargetPinBy that also says whether this call revoked the
+// pin: false when the pin was not active (or there is none), so a caller that records
+// the revocation does not record one that did not happen.
+func (d *DB) RevokeActiveTargetPin(scope TargetScopeRef, pinID int64, by *int64) (pin *TargetPin, revoked bool, err error) {
 	if err := scope.check(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if _, err := d.Exec(`UPDATE target_pins SET status='revoked', revoked_at=now(), revoked_reason=$4, revoked_by_user_id=$5
-WHERE `+targetPinScope+` AND id=$3 AND status='active'`, scope.TaskID, scope.ConversationID, pinID, TargetPinRevokedByOperator, by); err != nil {
-		return nil, err
+	res, err := d.Exec(`UPDATE target_pins SET status='revoked', revoked_at=now(), revoked_reason=$4, revoked_by_user_id=$5
+WHERE `+targetPinScope+` AND id=$3 AND status='active'`, scope.TaskID, scope.ConversationID, pinID, TargetPinRevokedByOperator, by)
+	if err != nil {
+		return nil, false, err
 	}
+	n, _ := res.RowsAffected()
 	p, err := scanTargetPin(d.QueryRow(`SELECT `+targetPinCols+` FROM target_pins
 WHERE `+targetPinScope+` AND id=$3`, scope.TaskID, scope.ConversationID, pinID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, false, nil
 	}
-	return p, err
+	return p, n == 1, err
 }
 
 // revokeTaskPins marks the active pins of a task that is being deleted as

@@ -102,11 +102,12 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 	if req.Action == "allow" && !s.requireRole(w, r, db.RoleApprover) {
 		return
 	}
-	rule, err := pg.Assets().CreateTaskInterceptRule(taskID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
+	rule, err := pg.Assets().WithActor(s.decisionUserID(r)).CreateTaskInterceptRule(taskID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonTaskRule, map[string]any{"rule_id": rule.ID, "task_id": taskID, "action": rule.Action, "kind": rule.Kind})
 	writeJSON(w, 200, rule)
 }
 
@@ -160,12 +161,15 @@ func (s *Server) taskInterceptDeleteRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "bad rule id")
 		return
 	}
-	deleted, err := pg.Assets().DeleteTaskInterceptRule(taskID, ruleID)
+	removed, err := pg.Assets().RemoveTaskInterceptRule(taskID, ruleID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"deleted": deleted})
+	if removed != nil {
+		s.auditDecision(r, auditEventDecisionRuleRemoved, auditReasonTaskRule, map[string]any{"rule_id": ruleID, "task_id": taskID, "action": removed.Action, "kind": removed.Kind})
+	}
+	writeJSON(w, 200, map[string]any{"deleted": removed != nil})
 }
 
 func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request) {

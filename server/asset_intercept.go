@@ -44,11 +44,12 @@ func (s *Server) assetInterceptCreateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	rule, err := pg.CreateAssetInterceptRule(req.Kind, req.Pattern, req.Note, req.Enabled)
+	rule, err := pg.CreateAssetInterceptRuleAs(s.decisionUserID(r), req.Kind, req.Pattern, req.Note, req.Enabled)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonAssetRule, map[string]any{"rule_id": rule.ID, "kind": rule.Kind})
 	writeJSON(w, 200, rule)
 }
 
@@ -89,9 +90,13 @@ func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "bad rule id")
 		return
 	}
-	if err := pg.DeleteAssetInterceptRule(id); err != nil {
+	removed, err := pg.RemoveAssetInterceptRule(id)
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if removed != nil {
+		s.auditDecision(r, auditEventDecisionRuleRemoved, auditReasonAssetRule, map[string]any{"rule_id": id, "kind": removed.Kind})
 	}
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
