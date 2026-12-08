@@ -42,6 +42,9 @@ export interface NavSubItem {
 interface NavItemBase {
   id: string;
   title: string;
+  // Only users with the admin role see the entry: its page reads or writes
+  // global configuration the server keeps to admins.
+  adminOnly?: boolean;
   icon?: LucideIcon;
   badge?: NavBadge;
   disabled?: boolean;
@@ -81,7 +84,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
       { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
-      { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },
+      { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync, adminOnly: true },
       { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen },
     ],
   },
@@ -92,18 +95,18 @@ export const sidebarItems: NavGroup[] = [
       { id: "traffic", title: t("Traffic"), url: "/function/traffic", icon: Activity },
       { id: "browser", title: t("Browser"), url: "/function/browser", icon: Globe },
       { id: "commands", title: t("Tool Execution"), url: "/function/commands", icon: Terminal },
-      { id: "llm-records", title: t("LLM Recording"), url: "/function/llm-records", icon: Radio },
+      { id: "llm-records", title: t("LLM Recording"), url: "/function/llm-records", icon: Radio, adminOnly: true },
     ],
   },
   {
     id: 4,
     label: t("AI & Tools"),
     items: [
-      { id: "llm", title: t("LLM"), url: "/system/llm", icon: Brain },
+      { id: "llm", title: t("LLM"), url: "/system/llm", icon: Brain, adminOnly: true },
       { id: "agents", title: t("Agent"), url: "/system/agents", icon: Bot },
       { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles },
-      { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench },
-      { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug },
+      { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench, adminOnly: true },
+      { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug, adminOnly: true },
     ],
   },
   {
@@ -119,10 +122,19 @@ export const sidebarItems: NavGroup[] = [
     id: 6,
     label: t("Administration"),
     items: [
-      { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing },
-      { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send },
-      { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText },
-      { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2 },
+      { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing, adminOnly: true },
+      { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send, adminOnly: true },
+      { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText, adminOnly: true },
+      { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2, adminOnly: true },
     ],
   },
 ];
+
+// visibleSidebarItems drops the admin-only entries for a user who is not an
+// admin, and the groups that end up empty. The server refuses those pages'
+// requests anyway; this only keeps the sidebar from offering them.
+export function visibleSidebarItems(groups: readonly NavGroup[], isAdmin: boolean): NavGroup[] {
+  return groups
+    .map((g) => ({ ...g, items: g.items.filter((i) => isAdmin || !i.adminOnly) }))
+    .filter((g) => g.items.length > 0);
+}

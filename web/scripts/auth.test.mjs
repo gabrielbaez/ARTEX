@@ -52,6 +52,7 @@ const transpile = (file) =>
   }).outputText;
 const sources = {
   "@/lib/auth": output,
+  sidebar: transpile("../src/navigation/sidebar/sidebar-items.ts"),
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
@@ -105,6 +106,7 @@ function browser(respond, protocol = "https:", hash = "") {
   function require(name) {
     if (name in sources) return load(name);
     if (name === "@/i18n") return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k])) };
+    if (name === "lucide-react") return new Proxy({}, { get: (_t, icon) => String(icon) });
     if (name === "@/lib/mock/enabled") return { MOCK: false };
     if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
     if (name === "@/lib/sse")
@@ -121,6 +123,7 @@ function browser(respond, protocol = "https:", hash = "") {
     ...load("@/lib/auth"),
     ...load("@/lib/api-fetch"),
     ...load("@/lib/api"),
+    ...load("sidebar"),
     sseCalls,
     storage,
     window,
@@ -186,6 +189,7 @@ test("the current user comes from GET /api/auth/me with the bearer token, not fr
     email: null,
     source: "local",
     is_break_glass: false,
+    roles: [{ role: "operator", company_id: null, source: "oidc" }],
   };
   const b = browser(() => ({ status: 200, body: JSON.stringify(me) }));
   // The stored token says nothing a client could read as a name, and auth no longer decodes it.
@@ -238,11 +242,65 @@ for (const [name, call] of Object.entries(callers)) {
     assert.ok(err instanceof b.ForbiddenError, String(err));
     assert.ok(err instanceof b.ApiError);
     assert.equal(err.status, 403);
-    assert.equal(err.message, "Forbidden");
+    // The server's fixed refusal reads the same on every screen.
+    assert.equal(err.message, "You don't have permission");
     assert.equal(b.storage.get("artex_token"), "synthetic-session");
     assert.equal(b.window.location.href, "/tasks");
   });
 }
+
+test("orIfForbidden answers a refused read with the fallback and passes every other failure on", async () => {
+  const forbidden = browser(() => ({ status: 403, body: '{"error":"Forbidden"}' }));
+  assert.deepEqual(await forbidden.orIfForbidden(forbidden.api.settings(), null), null);
+  assert.equal(forbidden.storage.get("artex_token"), "synthetic-session");
+  assert.equal(forbidden.window.location.href, "/tasks");
+
+  const broken = browser(() => ({ status: 500, body: '{"error":"boom"}' }));
+  await assert.rejects(broken.orIfForbidden(broken.api.settings(), null), /boom/);
+
+  // A 401 is not a refusal: the session ends as it always does.
+  const expired = browser(() => ({ status: 401, body: "" }));
+  await assert.rejects(expired.orIfForbidden(expired.api.settings(), null), /^Error: Unauthorized$/);
+  assert.equal(expired.window.location.href, "/login");
+});
+
+test("hasRole reads only global bindings and never lets admin stand in for approver", () => {
+  const b = browser(() => ({ status: 200, body: "{}" }));
+  const user = (...roles) => ({ roles: roles.map(([role, company_id]) => ({ role, company_id, source: "oidc" })) });
+  assert.equal(b.hasRole(null, "admin"), false);
+  assert.equal(b.hasRole({}, "admin"), false);
+  assert.equal(b.hasRole(user(), "operator"), false);
+  assert.equal(b.hasRole(user(["admin", null]), "admin"), true);
+  assert.equal(b.hasRole(user(["admin", null]), "approver"), false);
+  assert.equal(b.hasRole(user(["admin", null], ["approver", null]), "approver"), true);
+  // A company-scoped binding grants nothing yet, as on the server.
+  assert.equal(b.hasRole(user(["admin", 3]), "admin"), false);
+});
+
+test("the sidebar offers admin-only entries to admins and to nobody else", () => {
+  const b = browser(() => ({ status: 200, body: "{}" }));
+  const ids = (groups) => groups.flatMap((g) => g.items.map((i) => i.id));
+  const all = ids(b.sidebarItems);
+  const shown = ids(b.visibleSidebarItems(b.sidebarItems, false));
+  assert.deepEqual(Array.from(ids(b.visibleSidebarItems(b.sidebarItems, true))), Array.from(all));
+  const hidden = all.filter((id) => !shown.includes(id));
+  assert.deepEqual(Array.from(hidden).sort(), [
+    "chat-bridge",
+    "llm",
+    "llm-records",
+    "logs",
+    "mcp",
+    "notify",
+    "settings",
+    "sync",
+    "tools",
+  ]);
+  // What an operator works with stays.
+  for (const id of ["dashboard", "chat", "tasks", "findings", "traffic", "approvals", "intercept", "agents", "skills"])
+    assert.ok(shown.includes(id), id);
+  // A group left with nothing is dropped, so no empty heading remains.
+  assert.ok(b.visibleSidebarItems(b.sidebarItems, false).every((g) => g.items.length > 0));
+});
 
 test("a 403 without a JSON body keeps the status-based message http() used", async () => {
   const b = browser(() => ({ status: 403, body: "" }));

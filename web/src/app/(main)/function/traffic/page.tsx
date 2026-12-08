@@ -45,6 +45,7 @@ import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useHasRole } from "@/hooks/use-current-user";
 import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -99,6 +100,8 @@ const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
 
 export default function TrafficPage() {
   const [state, dispatch] = React.useReducer(trafficPageReducer, undefined, createTrafficPageState);
+  // The hook scripts run on proxy traffic, so only an admin sees or edits them.
+  const isAdmin = useHasRole("admin");
   const { viewTab, filters, pagination, list, hostPicker, inspector, linking, deleteMode, harSummary, requests } =
     state;
   const { page, size } = pagination;
@@ -444,18 +447,20 @@ export default function TrafficPage() {
       </div>
 
       <Tabs
-        value={viewTab}
+        value={isAdmin ? viewTab : "exchanges"}
         onValueChange={(v) => dispatch({ type: "fieldsChanged", patch: { viewTab: v as "exchanges" | "hooks" } })}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
         <TabsList className="w-fit">
           <TabsTrigger value="exchanges">{t("Exchanges")}</TabsTrigger>
-          <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger>
+          {isAdmin ? <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger> : null}
         </TabsList>
 
-        <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
-          <TamperHooksPanel recentExchanges={exchanges} />
-        </TabsContent>
+        {isAdmin ? (
+          <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
+            <TamperHooksPanel recentExchanges={exchanges} />
+          </TabsContent>
+        ) : null}
 
         <TabsContent value="exchanges" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
           {harError ? (
