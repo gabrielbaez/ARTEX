@@ -346,6 +346,27 @@ func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T)
 	}
 }
 
+func TestTaskChatUploadViaActiveAliasHonorsDeleteBarrier(t *testing.T) {
+	dataDir := t.TempDir()
+	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7"}}, active: "7"}
+	s := &Server{m: m, engine: NewEngine(m)}
+	if !s.engine.BeginDelete("7") {
+		t.Fatal("delete barrier should be installed")
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=active", nil)
+	rec := httptest.NewRecorder()
+	s.chatUpload(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 while the active task is deleting, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// decInflight never deletes entries, so a counter registered under the
+	// alias would stay in the map. Load, not inflightCount: that creates it.
+	if _, ok := s.engine.inflight.Load("active"); ok {
+		t.Fatal("the alias must not get an inflight counter; use the resolved task id")
+	}
+}
+
 func TestCommittedTaskDeleteReturnsSuccessWithCleanupWarning(t *testing.T) {
 	rec := httptest.NewRecorder()
 	result := DeleteTaskResult{Deleted: "7", FilesDeleted: true}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -99,7 +100,7 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 	if !ok {
 		t.Fatal("task not found")
 	}
-	if !tt.PlanQuietMode {
+	if !tt.planQuietMode.Load() {
 		t.Fatal("quiet mode must default on")
 	}
 
@@ -109,7 +110,7 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 		t.Fatalf("UpdateTaskMetadata: %v %v", updated, err)
 	}
 	live, ok := m.Task(created.ID)
-	if !ok || live.PlanQuietMode {
+	if !ok || live.planQuietMode.Load() {
 		t.Fatal("mid-run toggle must turn the live flag off")
 	}
 	stored, err := m.pg.GetTask(mustTaskID(t, created.ID))
@@ -122,7 +123,49 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, _ = m.Task(created.ID)
-	if !live.PlanQuietMode {
+	if !live.planQuietMode.Load() {
 		t.Fatal("toggle back on failed")
 	}
+}
+
+// UpdateTaskMetadata flips the live quiet-mode flag while the planner loop and
+// the task API read it; run under -race to catch an unsynchronized flag.
+func TestPlannerQuietModeConcurrentToggleAndRead(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	created, err := m.CreateTaskWithOptions("quiet-mode race probe", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(created.ID, DeleteTaskOptions{}) })
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_ = taskDTO(created, "").PlanQuietMode
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		on := i%2 == 0
+		if _, err := m.UpdateTaskMetadata(created.ID, db.TaskPatch{PlanQuietMode: &on}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(done)
+	wg.Wait()
 }
