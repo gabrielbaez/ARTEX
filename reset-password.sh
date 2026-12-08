@@ -11,13 +11,14 @@
 # transaction increments auth.password_version and revokes the account's
 # sessions. On a database from before migration 0029 (no users table yet) only
 # the setting and the version are written. This script uses pgcrypto to generate
-# the bcrypt hash in-database, compatible with the backend (x/crypto/bcrypt). The
-# running process reads that version only at startup, so ARTEX must be restarted
-# after a reset.
+# the bcrypt hash in-database, compatible with the backend (x/crypto/bcrypt). A
+# running ARTEX reads that version again within seconds: no restart is needed.
 #
 # It refuses to run while single sign-on is active (an identity_providers row in
 # state 'active'): the password paths are closed then, and the way back is
-# `artex -identity-recover` on the host, which also revokes every session.
+# `artex -identity-recover` on the host, which also revokes every session. The
+# check runs inside the transaction that writes, after a SHARE lock on the
+# table, so an activation cannot slip in between.
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
@@ -65,7 +66,7 @@ write_failed() {
   die "$hint"
 }
 
-usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # ---- Argument parsing -------------------------------------------------------
 while [[ $# -gt 0 ]]; do
@@ -170,12 +171,15 @@ export ARTEX_RESET_NEWPASS="$NEWPASS"
 SQL=$(cat <<SQL
 \\set ON_ERROR_STOP on
 \\getenv newpw ARTEX_RESET_NEWPASS
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+BEGIN;
 -- BEGIN SSO GUARD
 -- Refuse while single sign-on is active; skipped on a database from before
--- the identity tables. Nothing has been written yet.
+-- the identity tables. The lock keeps an activation out until this commits.
 DO \$\$
 BEGIN
   IF to_regclass('identity_providers') IS NOT NULL THEN
+    LOCK TABLE identity_providers IN SHARE MODE;
     IF EXISTS (SELECT 1 FROM identity_providers WHERE state = 'active') THEN
       RAISE EXCEPTION 'artex-sso-active';
     END IF;
@@ -183,8 +187,6 @@ BEGIN
 END
 \$\$;
 -- END SSO GUARD
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-BEGIN;
 INSERT INTO settings(key, value)
 VALUES ('$PASS_KEY', crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)))
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
@@ -315,4 +317,4 @@ else
 fi
 
 unset ARTEX_RESET_NEWPASS
-echo "✓ ARTEX admin password has been reset. Restart ARTEX, then log in with username ARTEX and the new password. Sessions from before the restart stop working."
+echo "✓ ARTEX admin password has been reset. Log in with username ARTEX and the new password. Sessions from before the reset stop working within a few seconds."

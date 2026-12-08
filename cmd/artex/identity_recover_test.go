@@ -109,9 +109,11 @@ func TestResetPasswordRefusesWhileSSOIsActive(t *testing.T) {
 	if !strings.Contains(out, "-identity-recover") || !strings.Contains(out, "nothing was changed") || strings.Contains(out, "write failed") {
 		t.Errorf("output = %q, want the pointer to artex -identity-recover", out)
 	}
-	guard, create, write := strings.Index(sent, "-- BEGIN SSO GUARD"), strings.Index(sent, "CREATE EXTENSION"), strings.Index(sent, "INSERT INTO settings")
-	if guard < 0 || create < guard || write < guard {
-		t.Errorf("the guard (at %d) does not come before CREATE EXTENSION (%d) and the first write (%d):\n%s", guard, create, write, sent)
+	// The guard runs inside the transaction, after the lock and before the first write.
+	begin, guard, write := strings.Index(sent, "BEGIN;"), strings.Index(sent, "-- BEGIN SSO GUARD"), strings.Index(sent, "INSERT INTO settings")
+	lock := strings.Index(sent, "LOCK TABLE identity_providers IN SHARE MODE")
+	if begin < 0 || guard < begin || lock < guard || write < lock {
+		t.Errorf("order: BEGIN %d, guard %d, lock %d, first write %d; want it in that order:\n%s", begin, guard, lock, write, sent)
 	}
 	if !strings.Contains(sent, "RAISE EXCEPTION 'artex-sso-active'") || strings.Contains(sent, "a-long-enough-password-1") {
 		t.Errorf("SQL sent to psql = %q", sent)

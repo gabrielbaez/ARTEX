@@ -216,13 +216,16 @@ never read back: no response, log line or audit event holds it. Every step is wr
 the identity audit log (`GET /api/admin/identity/audit`).
 
 1. **Draft.** `PUT /api/admin/identity/draft` with the issuer, client ID, client secret,
-   redirect URL (path exactly `/api/auth/oidc/callback`), scopes, groups claim, the
+   redirect URL (https, or http only for localhost; path exactly `/api/auth/oidc/callback`), scopes, groups claim, the
    admin group (required: without it nobody could administer ARTEX after activation),
    optional operator and approver groups and the two lifetimes. The first save is
    `revision` 0; every save needs the revision you last saw (409 otherwise) and bumps it.
-   A draft started while a provider is active begins from it, secret included. An
-   empty or absent `client_secret` keeps the stored one. `GET /api/admin/identity`
-   shows both providers and the redirect URL to register at the provider.
+   A draft started while a provider is active begins from it. An empty or absent
+   `client_secret` keeps the stored one, but only while the issuer and client ID are those
+   it was stored with: change either and the secret must be entered again (400 on
+   `client_secret`), so a stored secret is never sent to another issuer.
+   `GET /api/admin/identity` shows both providers (`"mode"` is `"local"` or `"oidc"`) and
+   the redirect URL to register at the provider.
 2. **Test connection.** `POST /api/admin/identity/draft/test` reads the discovery
    document through the same URL guard as a sign-in and answers `{ok, reason, detail}`
    with a fixed reason (`refused`, `unreachable`, `issuer_mismatch`, `endpoint`,
@@ -240,7 +243,7 @@ the identity audit log (`GET /api/admin/identity/audit`).
 4. **Activate.** `POST /api/admin/identity/activate {"revision": n}` makes the draft the
    active provider, replacing the active one, when it passed a test sign-in at revision
    n **by the admin calling**; otherwise 409 and nothing changes. The swap and its
-   audit event are one transaction.
+   audit event are one transaction. The answer is `{"mode":"oidc"}`.
 
 **Activation signs nobody out.** It only closes the password paths: new password
 sign-ins, first-time setup and change-password are refused from that moment. Every
@@ -264,11 +267,10 @@ the admin, operator and approver roles, sets a new random password for it and re
 `identity.recovered` (actor `host-cli`) in the audit log. The password is printed once
 to the command's standard output and is stored nowhere in clear: copy it, sign in as
 `ARTEX` and change it. It also works in local mode, as a clean break-glass reset.
-The running server needs no restart to see single sign-on off. Like
-`reset-password.sh` and `rotate-secrets.sh` it increments `auth.password_version`: a
-server process started before it keeps the old value in memory, so restart it once
-afterwards (a session issued by the process before that restart then asks for a new
-sign-in). Fix the draft, test it and activate it again.
+The running server needs no restart: it sees single sign-on off at once. Like
+`reset-password.sh` it increments `auth.password_version`, which the server reads again
+every couple of seconds, so even a token issued before sessions had rows stops working
+within moments. Fix the draft, test it and activate it again.
 
 `reset-password.sh` refuses to run while a provider is active and points here; use it
 only in local mode.
