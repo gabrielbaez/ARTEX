@@ -1255,21 +1255,28 @@ func (m *Manager) targetGateEndpoints() []string {
 // UpdateTaskMetadata changes list-only task metadata without interrupting any
 // planner, main-agent, or worker call.
 func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task, error) {
+	task, _, err := m.UpdateTaskMetadataReport(taskID, patch)
+	return task, err
+}
+
+// UpdateTaskMetadataReport is UpdateTaskMetadata that also says whether this call changed
+// the target gate, as the database saw it.
+func (m *Manager) UpdateTaskMetadataReport(taskID string, patch pgdb.TaskPatch) (*Task, bool, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || id <= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
-	updated, err := m.pg.UpdateTask(id, patch)
+	updated, gateChanged, err := m.pg.UpdateTaskReport(id, patch)
 	if err != nil || updated == nil {
-		return nil, err
+		return nil, false, err
 	}
 	m.mu.RLock()
 	task := m.tasks[taskID]
 	m.mu.RUnlock()
 	if task == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	task.updateLifecycle(func(state *taskLifecycleState) {
 		state.Name = updated.Name
@@ -1285,7 +1292,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
 		}
 	}
-	return task, nil
+	return task, gateChanged, nil
 }
 
 // CreateTask creates a task + its exploration and makes it active.

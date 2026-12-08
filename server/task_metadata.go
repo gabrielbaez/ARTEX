@@ -67,10 +67,6 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if request.TargetGate != nil && !*request.TargetGate && !s.requireRole(w, r, db.RoleApprover) {
 		return
 	}
-	gateBefore := false
-	if t, ok := s.m.Task(taskID); ok && request.TargetGate != nil {
-		gateBefore = t.targetGate.Load()
-	}
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate}
 	if patch.TargetGate != nil {
 		patch.ChangedBy = s.approver(r)
@@ -79,7 +75,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.ClientIP = clientIP(r, s.trustedProxies)
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, patch)
+	task, gateChanged, err := s.m.UpdateTaskMetadataReport(taskID, patch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -88,7 +84,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
-	if request.TargetGate != nil && *request.TargetGate != gateBefore {
+	// Only the call whose update flipped the gate records it: what the task had in memory
+	// before the call can be stale when two requests race.
+	if gateChanged {
 		numericID, _ := strconv.ParseInt(taskID, 10, 64)
 		s.auditTargetGate(r, *request.TargetGate, map[string]any{"task_id": numericID})
 	}

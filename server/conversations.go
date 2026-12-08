@@ -211,7 +211,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
+	updated, gateChanged, err := pg.UpdateConversationReport(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -220,7 +220,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "conversation not found")
 		return
 	}
-	if req.TargetGate != nil && *req.TargetGate != c.TargetGate {
+	if gateChanged {
 		s.auditTargetGate(r, *req.TargetGate, map[string]any{"conversation_id": c.ID})
 	}
 	writeJSON(w, 200, updated)

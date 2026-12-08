@@ -598,12 +598,22 @@ type TaskPatch struct {
 // UpdateTask applies a metadata patch and records target gate changes in task activity.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
+	task, _, err := d.UpdateTaskReport(id, patch)
+	return task, err
+}
+
+// UpdateTaskReport is UpdateTask that also says whether this call changed the target gate.
+// The answer is read from the row locked for the update, not from a copy taken earlier, so
+// two racing patches that both ask for the same value are reported once, to the one that
+// changed it.
+func (d *DB) UpdateTaskReport(id int64, patch TaskPatch) (task *Task, gateChanged bool, err error) {
 	if patch.TargetGate == nil {
-		return updateTask(d, id, patch)
+		task, err = updateTask(d, id, patch)
+		return task, false, err
 	}
 	tx, err := d.Begin()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
 
@@ -611,14 +621,14 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	var before bool
 	err = tx.QueryRow(`SELECT target_gate FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before)
 	if err == sql.ErrNoRows {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	task, err := updateTask(tx, id, patch)
+	task, err = updateTask(tx, id, patch)
 	if err != nil || task == nil {
-		return nil, err
+		return nil, false, err
 	}
 	if before != task.TargetGate {
 		metadata, err := json.Marshal(map[string]any{
@@ -626,7 +636,7 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 			"before": before, "after": task.TargetGate,
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		_, err = d.Exploration(task.ExplorationID).appendActivity(tx, Activity{
 			Worker: "system", Kind: "target_gate_changed",
@@ -634,13 +644,13 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 			Metadata: metadata, ActorUserID: patch.ActorUserID, ActorName: patch.ActorName,
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return task, nil
+	return task, before != task.TargetGate, nil
 }
 
 func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
