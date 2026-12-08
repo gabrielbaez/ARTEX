@@ -68,13 +68,8 @@ RETURNING `+assetInterceptRuleCols,
 
 // UpdateAssetInterceptRule replaces the editable fields of an existing rule.
 func (d *DB) UpdateAssetInterceptRule(id int64, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
-	row := d.QueryRow(`
-UPDATE asset_intercept_rules
-   SET enabled=$2, kind=$3, pattern=$4, note=$5
-WHERE id=$1
-RETURNING `+assetInterceptRuleCols,
-		id, enabled, kind, pattern, note)
-	return scanAssetInterceptRule(row)
+	e, err := d.EditAssetInterceptRule(id, kind, pattern, note, enabled)
+	return e.After, err
 }
 
 // DeleteAssetInterceptRule removes a rule (built-in rules are deletable too).
@@ -98,6 +93,6 @@ func (d *DB) RemoveAssetInterceptRule(id int64) (*AssetInterceptRule, error) {
 
 // ToggleAssetInterceptRule flips the enabled state of a rule.
 func (d *DB) ToggleAssetInterceptRule(id int64, enabled bool) error {
-	_, err := d.Exec(`UPDATE asset_intercept_rules SET enabled=$2 WHERE id=$1`, id, enabled)
-	return err
+	_, err := d.SetAssetInterceptRuleEnabled(id, enabled)
+	return ignoreNoRule(err)
 }

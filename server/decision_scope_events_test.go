@@ -116,6 +116,34 @@ func TestTargetGateEvents(t *testing.T) {
 	}
 }
 
+// The event follows what the update changed in the database, not what the task held in
+// memory: with the memory behind the row, a request that leaves the gate as the row has it
+// writes nothing, and one that flips the row writes its event.
+func TestTargetGateEventFollowsTheRow(t *testing.T) {
+	e := newDecisionEnv(t)
+	task := e.task("gate row")
+	path := "/api/tasks/" + task.ID
+	// The row goes off while the task still holds the gate on, as after a racing request.
+	if _, err := e.s.m.pg.Exec(`UPDATE tasks SET target_gate=false WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.reached("gate off, already off", "PATCH", path, `{"target_gate":false}`, e.approverTok, 200)
+	if n := len(e.events("decision.target_gate")); n != 0 {
+		t.Fatalf("%d decision.target_gate events for a request that changed nothing, want 0", n)
+	}
+	// Memory now agrees with the row (off); the row goes on behind it, and an on request
+	// that finds it on writes nothing either.
+	if _, err := e.s.m.pg.Exec(`UPDATE tasks SET target_gate=true WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.reached("gate on, already on", "PATCH", path, `{"target_gate":true}`, e.operator, 200)
+	if n := len(e.events("decision.target_gate")); n != 0 {
+		t.Fatalf("%d decision.target_gate events for a request that changed nothing, want 0", n)
+	}
+	e.reached("gate off", "PATCH", path, `{"target_gate":false}`, e.approverTok, 200)
+	e.one("decision.target_gate", "off", e.approver)
+}
+
 // A person who creates a task with companies, rules or an explicit gate decides those at
 // that moment, so each is an event of its own.
 func TestTaskCreateDecisionEvents(t *testing.T) {

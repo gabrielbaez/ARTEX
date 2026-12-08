@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -190,8 +192,9 @@ func TestInterceptDecisionEvents(t *testing.T) {
 	e.noSecrets(secretCommand, "tool_input")
 }
 
-// "Always allow" is the admin's decision on the request and adds a rule: both are
-// recorded, the rule names its creator, and the command prefix is in neither event.
+// "Always allow" adds a rule and leaves the request pending, so it records the rule that
+// was inserted and no decision on the request; a click that finds the rule already there
+// records nothing. The rule names its creator and the command prefix is in no event.
 func TestAlwaysAllowEvents(t *testing.T) {
 	e := newDecisionEnv(t)
 	task := e.task("always allow events")
@@ -206,21 +209,26 @@ func TestAlwaysAllowEvents(t *testing.T) {
 
 	path := fmt.Sprintf("/api/intercept/pending/%d/always-allow", id)
 	e.reached("always allow", "POST", path, ``, e.adminTok, 200)
-	ev := e.one("decision.intercept", "always_allow", e.admin)
-	if detailInt(t, ev, "pending_id") != id {
-		t.Fatalf("detail = %+v", ev.Detail)
+	if n := len(e.events("decision.intercept")); n != 0 {
+		t.Fatalf("%d decision.intercept events after always-allow, want 0: the request is still pending", n)
+	}
+	if by := e.pendingUser(id); by != nil {
+		t.Fatalf("decided_by_user_id = %v after always-allow, want nobody: the request is still pending", *by)
 	}
 	rule := e.one("decision.rule_added", "always_allow", e.admin)
+	if detailInt(t, rule, "pending_id") != id {
+		t.Fatalf("detail = %+v, want the request the rule was made from", rule.Detail)
+	}
 	ruleID := detailInt(t, rule, "rule_id")
 	var creator *int64
 	if err := e.s.m.pg.QueryRow(`SELECT created_by_user_id FROM intercept_rules WHERE id=$1`, ruleID).Scan(&creator); err != nil || creator == nil || *creator != e.admin.ID {
 		t.Fatalf("rule creator = %v, %v; want the admin %d", creator, err, e.admin.ID)
 	}
 
-	// Asking again finds the rule: the click is a decision, but no rule is added.
+	// Asking again finds the rule: nothing is added and nothing is recorded.
 	e.reached("always allow again", "POST", path, ``, e.adminTok, 200)
-	if n := len(e.events("decision.intercept")); n != 2 {
-		t.Fatalf("%d decision.intercept events after the second click, want 2", n)
+	if n := len(e.events("decision.intercept")); n != 0 {
+		t.Fatalf("%d decision.intercept events after the second click, want 0", n)
 	}
 	if n := len(e.events("decision.rule_added")); n != 1 {
 		t.Fatalf("%d decision.rule_added events after the second click, want 1", n)
@@ -288,6 +296,138 @@ func TestRuleEvents(t *testing.T) {
 		t.Fatalf("rule_removed events = %+v, want tool, asset, task", got)
 	}
 	e.noSecrets(`"pattern"`, "DecisionProbe", "allowed.example.test", fmt.Sprintf("rule-%d.example.test", stamp))
+}
+
+// An edit or an enable/disable of a rule is recorded for the person who made it, in every
+// list of rules, and only when it changed the row: the rule keeps its author, so the event
+// is the only record that someone else widened or enabled it. The pattern is never in it.
+func TestRuleChangeEvents(t *testing.T) {
+	e := newDecisionEnv(t)
+	pg := e.s.m.pg
+	stamp := time.Now().UnixNano()
+	second, secondTok := gateUser(t, e.s, "decision-admin-2", db.RoleOperator, db.RoleAdmin)
+	approver2, approver2Tok := gateUser(t, e.s, "decision-approver-2", db.RoleOperator, db.RoleApprover)
+
+	changed := func(want int) []db.AuditEvent {
+		t.Helper()
+		got := e.events("decision.rule_changed")
+		if len(got) != want {
+			t.Fatalf("%d decision.rule_changed events, want %d: %+v", len(got), want, got)
+		}
+		return got
+	}
+
+	// Tool rules: the admin adds one, a second admin edits and switches it.
+	tool := func(action string, enabled bool) string {
+		return fmt.Sprintf(`{"name":"change probe","match_target":"tool_name","match_type":"string","pattern":"ChangeProbe-%d","action":%q,"message":"m","priority":1,"enabled":%v,"timeout_enabled":false,"timeout_seconds":0,"timeout_action":"deny"}`, stamp, action, enabled)
+	}
+	toolID := jsonID(t, e.reached("tool rule", "POST", "/api/intercept/rules", tool("deny", false), e.adminTok, 200))
+	t.Cleanup(func() { _ = pg.DeleteInterceptRule(toolID) })
+	toolPath := fmt.Sprintf("/api/intercept/rules/%d", toolID)
+	changed(0)
+
+	e.reached("edit tool rule", "PUT", toolPath, tool("allow", true), secondTok, 200)
+	ev := changed(1)[0]
+	if ev.Reason != "tool_rule" || ev.ActorUserID == nil || *ev.ActorUserID != second.ID || ev.ActorUsername != second.Username {
+		t.Fatalf("tool rule edit: %s by %v/%q, want tool_rule by the second admin %d", ev.Reason, ev.ActorUserID, ev.ActorUsername, second.ID)
+	}
+	if detailInt(t, ev, "rule_id") != toolID || detailStr(t, ev, "action_before") != "deny" || detailStr(t, ev, "action_after") != "allow" ||
+		ev.Detail["enabled_before"] != false || ev.Detail["enabled_after"] != true || detailStr(t, ev, "kind") == "" {
+		t.Fatalf("tool rule edit detail = %+v", ev.Detail)
+	}
+	// The same edit again changes nothing, so records nothing.
+	e.reached("repeat the edit", "PUT", toolPath, tool("allow", true), secondTok, 200)
+	changed(1)
+	e.reached("switch off", "POST", toolPath+"/toggle", `{"enabled":false}`, secondTok, 200)
+	off := changed(2)[1]
+	if off.Reason != "tool_rule" || *off.ActorUserID != second.ID || off.Detail["enabled_before"] != true || off.Detail["enabled_after"] != false {
+		t.Fatalf("tool rule toggle = %+v", off)
+	}
+	e.reached("switch off again", "POST", toolPath+"/toggle", `{"enabled":false}`, secondTok, 200)
+	changed(2)
+
+	// Asset rules.
+	asset := func(pattern string, enabled bool) string {
+		return fmt.Sprintf(`{"enabled":%v,"kind":"exact_domain","pattern":%q,"note":"n"}`, enabled, pattern)
+	}
+	host := fmt.Sprintf("change-%d.example.test", stamp)
+	assetID := jsonID(t, e.reached("asset rule", "POST", "/api/asset-intercept/rules", asset(host, true), e.adminTok, 200))
+	t.Cleanup(func() { _ = pg.DeleteAssetInterceptRule(assetID) })
+	assetPath := fmt.Sprintf("/api/asset-intercept/rules/%d", assetID)
+	e.reached("edit asset rule", "PUT", assetPath, asset("other-"+host, true), secondTok, 200)
+	ev = changed(3)[2]
+	if ev.Reason != "asset_rule" || *ev.ActorUserID != second.ID || detailInt(t, ev, "rule_id") != assetID {
+		t.Fatalf("asset rule edit = %+v", ev)
+	}
+	e.reached("repeat asset edit", "PUT", assetPath, asset("other-"+host, true), secondTok, 200)
+	changed(3)
+	e.reached("switch asset rule off", "POST", assetPath+"/toggle", `{"enabled":false}`, secondTok, 200)
+	ev = changed(4)[3]
+	if ev.Reason != "asset_rule" || *ev.ActorUserID != second.ID || ev.Detail["enabled_after"] != false {
+		t.Fatalf("asset rule toggle = %+v", ev)
+	}
+
+	// A task's rules: the approver adds one, a second approver edits and switches it.
+	task := e.task("rule change events")
+	base := "/api/tasks/" + task.ID + "/intercept-rules"
+	taskID := jsonID(t, e.reached("task rule", "POST", base, allowRule, e.approverTok, 200))
+	taskPath := fmt.Sprintf("%s/%d", base, taskID)
+	e.reached("edit task rule", "PUT", taskPath, blockRule, approver2Tok, 200)
+	ev = changed(5)[4]
+	if ev.Reason != "task_rule" || ev.ActorUserID == nil || *ev.ActorUserID != approver2.ID || ev.ActorUsername != approver2.Username {
+		t.Fatalf("task rule edit: %s by %v/%q, want task_rule by the second approver %d", ev.Reason, ev.ActorUserID, ev.ActorUsername, approver2.ID)
+	}
+	if detailInt(t, ev, "rule_id") != taskID || detailStr(t, ev, "action_before") != "allow" || detailStr(t, ev, "action_after") != "block" {
+		t.Fatalf("task rule edit detail = %+v", ev.Detail)
+	}
+	e.reached("repeat task edit", "PUT", taskPath, blockRule, approver2Tok, 200)
+	changed(5)
+	e.reached("switch task rule off", "POST", taskPath+"/toggle", `{"enabled":false}`, approver2Tok, 200)
+	ev = changed(6)[5]
+	if ev.Reason != "task_rule" || *ev.ActorUserID != approver2.ID || ev.Detail["enabled_before"] != true || ev.Detail["enabled_after"] != false {
+		t.Fatalf("task rule toggle = %+v", ev)
+	}
+
+	// A rule that is not there is answered as before and records nothing.
+	e.do("POST", "/api/intercept/rules/999999999/toggle", `{"enabled":true}`, secondTok)
+	e.do("POST", "/api/asset-intercept/rules/999999999/toggle", `{"enabled":true}`, secondTok)
+	changed(6)
+
+	e.noSecrets(`"pattern"`, fmt.Sprintf("ChangeProbe-%d", stamp), host, "allowed.example.test", "blocked.example.test")
+}
+
+// Every decision route is behind requireAuth and requirePerm, so with the session store
+// down none of them reaches its handler or records a decision under nobody's name (the
+// server here has no manager: any work before the check would panic).
+func TestDecisionRoutesAnswer503WhenTheSessionStoreIsDown(t *testing.T) {
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	// A session this process has not looked up yet: a live one is cached.
+	unseen, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0, store.user, jwtTTL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.err = errors.New("db down")
+	h := s.requirePerm(s.apiRoutes())
+	for _, route := range []struct{ method, path string }{
+		{"POST", "/api/intercept/pending/1/decide"},
+		{"POST", "/api/intercept/pending/1/always-allow"},
+		{"POST", "/api/intercept/pending/batch-decide"},
+		{"PUT", "/api/intercept/rules/1"},
+		{"POST", "/api/intercept/rules/1/toggle"},
+		{"PUT", "/api/asset-intercept/rules/1"},
+		{"POST", "/api/asset-intercept/rules/1/toggle"},
+		{"PUT", "/api/tasks/1/intercept-rules/1"},
+		{"POST", "/api/tasks/1/intercept-rules/1/toggle"},
+	} {
+		r := httptest.NewRequest(route.method, route.path, strings.NewReader(`{}`))
+		r.Header.Set("Authorization", "Bearer "+unseen)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 503 {
+			t.Errorf("%s %s with the session store down: status %d %s, want 503", route.method, route.path, w.Code, w.Body.String())
+		}
+	}
 }
 
 // A revoked pin is recorded for the person who revoked it, in the pin's column and as an

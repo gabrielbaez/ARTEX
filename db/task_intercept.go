@@ -84,13 +84,8 @@ RETURNING `+taskInterceptRuleCols,
 // UpdateTaskInterceptRule replaces the editable fields of a task's rule (scoped
 // by task_id so a rule can only be edited through its owning task).
 func (s *AssetStore) UpdateTaskInterceptRule(taskID, ruleID int64, action, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
-	row := s.db.QueryRow(`
-UPDATE task_intercept_rules
-   SET enabled=$3, action=$4, kind=$5, pattern=$6, note=$7
-WHERE id=$1 AND task_id=$2
-RETURNING `+taskInterceptRuleCols,
-		ruleID, taskID, enabled, normalizeRuleAction(action), kind, pattern, note)
-	return scanTaskInterceptRule(row)
+	e, err := s.EditTaskInterceptRule(taskID, ruleID, action, kind, pattern, note, enabled)
+	return e.After, err
 }
 
 // DeleteTaskInterceptRule removes a task's rule. Returns false if not found.
@@ -114,8 +109,8 @@ func (s *AssetStore) RemoveTaskInterceptRule(taskID, ruleID int64) (*AssetInterc
 
 // ToggleTaskInterceptRule flips the enabled state of a task's rule.
 func (s *AssetStore) ToggleTaskInterceptRule(taskID, ruleID int64, enabled bool) error {
-	_, err := s.db.Exec(`UPDATE task_intercept_rules SET enabled=$3 WHERE id=$1 AND task_id=$2`, ruleID, taskID, enabled)
-	return err
+	_, err := s.SetTaskInterceptRuleEnabled(taskID, ruleID, enabled)
+	return ignoreNoRule(err)
 }
 
 // insertTaskInterceptRules inserts task-level rules within the task-creation

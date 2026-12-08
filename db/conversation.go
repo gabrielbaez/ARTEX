@@ -182,7 +182,41 @@ func (d *DB) GetConversation(id int64) (*Conversation, error) {
 // UpdateConversation applies a partial title/pin/target-gate mutation and returns the updated
 // row. Pinning an already-pinned conversation preserves its original pin order.
 func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversation, error) {
-	c, err := scanConv(d.QueryRow(`UPDATE conversations SET
+	c, _, err := d.UpdateConversationReport(id, patch)
+	return c, err
+}
+
+// UpdateConversationReport is UpdateConversation that also says whether this call changed
+// the target gate, read from the row locked for the update (see UpdateTaskReport).
+func (d *DB) UpdateConversationReport(id int64, patch ConversationPatch) (*Conversation, bool, error) {
+	if patch.TargetGate == nil {
+		c, err := updateConversation(d, id, patch)
+		return c, false, err
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	var before bool
+	if err := tx.QueryRow(`SELECT target_gate FROM conversations WHERE id=$1 FOR UPDATE`, id).Scan(&before); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	c, err := updateConversation(tx, id, patch)
+	if err != nil || c == nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return c, before != c.TargetGate, nil
+}
+
+func updateConversation(q queryRower, id int64, patch ConversationPatch) (*Conversation, error) {
+	c, err := scanConv(q.QueryRow(`UPDATE conversations SET
 	title = CASE WHEN $2::boolean THEN $3 ELSE title END,
 	pinned_at = CASE
 		WHEN $4::boolean IS NULL THEN pinned_at

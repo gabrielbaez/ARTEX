@@ -31,6 +31,7 @@ const (
 	auditEventDecisionPinRevoked    = "decision.pin_revoked"
 	auditEventDecisionRuleAdded     = "decision.rule_added"
 	auditEventDecisionRuleRemoved   = "decision.rule_removed"
+	auditEventDecisionRuleChanged   = "decision.rule_changed"
 	auditEventDecisionTargetGate    = "decision.target_gate"
 	auditEventTaskDeleted           = "task.deleted"
 )
@@ -41,7 +42,7 @@ const (
 	auditReasonAllow       = "allow"
 	auditReasonDeny        = "deny"
 	auditReasonAlwaysAllow = "always_allow"
-	// decision.rule_added, decision.rule_removed: which list the rule is in.
+	// decision.rule_added, decision.rule_removed, decision.rule_changed: which list the rule is in.
 	auditReasonToolRule  = "tool_rule"
 	auditReasonAssetRule = "asset_rule"
 	auditReasonTaskRule  = "task_rule"
@@ -63,16 +64,30 @@ const (
 // with no actor.
 func (s *Server) auditDecision(r *http.Request, event, reason string, detail map[string]any) {
 	e := db.AuditEvent{Event: event, Outcome: db.AuditSuccess, Reason: reason, Detail: detail}
-	if p := s.humanActor(r); p != nil && p.UserID > 0 {
+	if p := s.decisionPrincipal(r); p != nil && p.UserID > 0 {
 		e = p.actor(e)
 	}
 	s.audit(r, e)
 }
 
+// decisionPrincipal is the person behind r. Every decision route is behind requireAuth and
+// requirePerm, which answer 503 when the session store cannot be read and leave the
+// principal in the request context, so a decision never runs with the store down; the error
+// branch is only for a handler called without them, and then nobody is named (the decision
+// is not guessed to be someone's).
+func (s *Server) decisionPrincipal(r *http.Request) *Principal {
+	p, err := s.requestPrincipal(r)
+	if err != nil {
+		logSessionStoreError("reading the caller of a decision", err)
+		return nil
+	}
+	return p
+}
+
 // decisionUserID is the user id of the person behind r, for the user column next to a
 // decision; nil without one.
 func (s *Server) decisionUserID(r *http.Request) *int64 {
-	return s.humanActor(r).userIDPtr()
+	return s.decisionPrincipal(r).userIDPtr()
 }
 
 // interceptDecisionDetail is what a decision event says about approval request id: its
@@ -166,6 +181,45 @@ func (s *Server) auditTaskDeleted(r *http.Request, taskID int64, name, reason st
 	}
 	detail["task_id"], detail["name"] = taskID, name
 	s.auditDecision(r, auditEventTaskDeleted, reason, detail)
+}
+
+// ruleChange is what an edit or an enable/disable did to a rule, as the event says it. The
+// pattern is deliberately not here: a rule's pattern can hold a command prefix or a host
+// the log must not keep.
+type ruleChange struct {
+	id, taskID    int64  // taskID 0: a global rule
+	kind          string // what the rule matches on
+	hasAction     bool   // tool rules and task rules have an action; global asset rules do not
+	actionBefore  string
+	actionAfter   string
+	enabledBefore bool
+	enabledAfter  bool
+}
+
+func toolRuleChange(e db.RuleEdit[db.InterceptRule]) ruleChange {
+	return ruleChange{id: e.After.ID, kind: e.After.MatchTarget + "/" + e.After.MatchType, hasAction: true,
+		actionBefore: e.Before.Action, actionAfter: e.After.Action, enabledBefore: e.Before.Enabled, enabledAfter: e.After.Enabled}
+}
+
+// assetRuleChange is for a global asset rule (taskID 0, no action) or a task's rule.
+func assetRuleChange(e db.RuleEdit[db.AssetInterceptRule], taskID int64) ruleChange {
+	return ruleChange{id: e.After.ID, taskID: taskID, kind: e.After.Kind, hasAction: taskID > 0,
+		actionBefore: e.Before.Action, actionAfter: e.After.Action, enabledBefore: e.Before.Enabled, enabledAfter: e.After.Enabled}
+}
+
+// auditRuleChanged records who edited or switched a rule. It is only called for a write
+// that changed a row: the rule's author stays the one who added it, so this event is the
+// only record that somebody else widened or enabled it.
+func (s *Server) auditRuleChanged(r *http.Request, reason string, c ruleChange) {
+	detail := map[string]any{"rule_id": c.id, "kind": c.kind,
+		"enabled_before": c.enabledBefore, "enabled_after": c.enabledAfter}
+	if c.taskID > 0 {
+		detail["task_id"] = c.taskID
+	}
+	if c.hasAction {
+		detail["action_before"], detail["action_after"] = c.actionBefore, c.actionAfter
+	}
+	s.auditDecision(r, auditEventDecisionRuleChanged, reason, detail)
 }
 
 // idDetail is a detail with one id in it.
