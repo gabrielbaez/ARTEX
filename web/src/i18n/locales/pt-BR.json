@@ -3090,5 +3090,6 @@
   "Switched on": "Ativado",
   "Switched off": "Desativado",
   "Exemption list replaced": "Lista de isenções substituída",
-  "Permanent deletion of the archive queued": "Exclusão permanente do arquivo na fila"
+  "Permanent deletion of the archive queued": "Exclusão permanente do arquivo na fila",
+  "Rule changed": "Regra alterada"
 }

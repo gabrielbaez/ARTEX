@@ -3090,5 +3090,6 @@
   "Switched on": "已开启",
   "Switched off": "已关闭",
   "Exemption list replaced": "已替换豁免列表",
-  "Permanent deletion of the archive queued": "已将归档的永久删除加入队列"
+  "Permanent deletion of the archive queued": "已将归档的永久删除加入队列",
+  "Rule changed": "规则已更改"
 }

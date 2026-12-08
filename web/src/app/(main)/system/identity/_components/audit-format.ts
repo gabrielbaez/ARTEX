@@ -24,6 +24,7 @@ export const AUDIT_EVENTS = [
   "decision.pin_revoked",
   "decision.rule_added",
   "decision.rule_removed",
+  "decision.rule_changed",
   "decision.target_gate",
   "task.deleted",
 ] as const;
@@ -67,6 +68,8 @@ export function eventLabel(event: string): string {
       return t("Rule added");
     case "decision.rule_removed":
       return t("Rule removed");
+    case "decision.rule_changed":
+      return t("Rule changed");
     case "decision.target_gate":
       return t("Target gate changed");
     case "task.deleted":
@@ -107,7 +110,7 @@ export const AUDIT_REASONS = [
   "allow",
   "deny",
   "always_allow",
-  // Rules (decision.rule_added, decision.rule_removed)
+  // Rules (decision.rule_added, decision.rule_removed, decision.rule_changed)
   "tool_rule",
   "asset_rule",
   "task_rule",

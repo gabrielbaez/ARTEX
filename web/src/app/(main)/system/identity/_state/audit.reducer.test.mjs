@@ -28,6 +28,7 @@ const SERVER_EVENTS = [
   "decision.pin_revoked",
   "decision.rule_added",
   "decision.rule_removed",
+  "decision.rule_changed",
   "decision.target_gate",
   "task.deleted",
 ];

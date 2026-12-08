@@ -3090,5 +3090,6 @@
   "Switched on": "Açıldı",
   "Switched off": "Kapatıldı",
   "Exemption list replaced": "Muafiyet listesi değiştirildi",
-  "Permanent deletion of the archive queued": "Arşivin kalıcı silinmesi kuyruğa alındı"
+  "Permanent deletion of the archive queued": "Arşivin kalıcı silinmesi kuyruğa alındı",
+  "Rule changed": "Kural değiştirildi"
 }
