@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,17 +230,25 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 	}
 
 	for name, query := range map[string]string{
-		"delete":                  `DELETE FROM identity_audit_log WHERE id=$1`,
-		"update the event":        `UPDATE identity_audit_log SET event='other' WHERE id=$1`,
-		"update the outcome":      `UPDATE identity_audit_log SET outcome='failure' WHERE id=$1`,
-		"update the time":         `UPDATE identity_audit_log SET at=now() WHERE id=$1`,
-		"update a snapshot":       `UPDATE identity_audit_log SET actor_username='someone else' WHERE id=$1`,
-		"update the detail":       `UPDATE identity_audit_log SET detail='{}' WHERE id=$1`,
-		"update the reason":       `UPDATE identity_audit_log SET reason='' WHERE id=$1`,
-		"swap the actor":          `UPDATE identity_audit_log SET actor_user_id=subject_user_id WHERE id=$1`,
-		"null the actor and edit": `UPDATE identity_audit_log SET actor_user_id=NULL, event='x' WHERE id=$1`,
+		"delete":                       `DELETE FROM identity_audit_log WHERE id=$1`,
+		"update the event":             `UPDATE identity_audit_log SET event='other' WHERE id=$1`,
+		"update the outcome":           `UPDATE identity_audit_log SET outcome='failure' WHERE id=$1`,
+		"update the time":              `UPDATE identity_audit_log SET at=now() WHERE id=$1`,
+		"update a snapshot":            `UPDATE identity_audit_log SET actor_username='someone else' WHERE id=$1`,
+		"update the detail":            `UPDATE identity_audit_log SET detail='{}' WHERE id=$1`,
+		"update the reason":            `UPDATE identity_audit_log SET reason='' WHERE id=$1`,
+		"swap the actor":               `UPDATE identity_audit_log SET actor_user_id=subject_user_id WHERE id=$1`,
+		"null the actor and edit":      `UPDATE identity_audit_log SET actor_user_id=NULL, event='x' WHERE id=$1`,
+		"a no-op update":               `UPDATE identity_audit_log SET event=event WHERE id=$1`,
+		"null a user that exists":      `UPDATE identity_audit_log SET actor_user_id=NULL WHERE id=$1`,
+		"null the subject that exists": `UPDATE identity_audit_log SET subject_user_id=NULL WHERE id=$1`,
+		"truncate":                     `TRUNCATE identity_audit_log`,
 	} {
-		if _, err := d.Exec(query, id); !auditRestrictViolation(err) {
+		args := []any{id}
+		if strings.HasPrefix(query, "TRUNCATE") {
+			args = nil
+		}
+		if _, err := d.Exec(query, args...); !auditRestrictViolation(err) {
 			t.Errorf("%s: err = %v, want the append-only refusal", name, err)
 		}
 	}
@@ -272,6 +281,28 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM identity_audit_log`); !auditRestrictViolation(err) {
 		t.Errorf("deleting the rows: err = %v, want the append-only refusal", err)
 	}
+
+	// A user who is both actor and subject (a sign-in) can be deleted too.
+	c, err := d.CreateUser(NewUser{Username: "both"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditMustAppend(t, d, AuditEvent{Event: "auth.login", Outcome: AuditSuccess, ActorUserID: &c.ID, SubjectUserID: &c.ID})
+	if _, err := d.Exec(`DELETE FROM users WHERE id=$1`, c.ID); err != nil {
+		t.Fatalf("deleting a user who is actor and subject: %v", err)
+	}
+	if n := countAudit(t, d, "auth.login"); n != 1 {
+		t.Errorf("%d auth.login rows after deleting its user, want 1", n)
+	}
+}
+
+func countAudit(t *testing.T, d *DB, event string) int {
+	t.Helper()
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM identity_audit_log WHERE event=$1 AND actor_user_id IS NULL AND subject_user_id IS NULL`, event).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // Running 9003 again over its tables keeps the rows and the trigger.
@@ -286,8 +317,8 @@ func TestAuditMigrationRunsAgain(t *testing.T) {
 		t.Errorf("update after the rerun: err = %v, want the append-only refusal", err)
 	}
 	var n int
-	if err := d.QueryRow(`SELECT count(*) FROM pg_trigger WHERE tgrelid='identity_audit_log'::regclass AND NOT tgisinternal`).Scan(&n); err != nil || n != 1 {
-		t.Errorf("%d triggers on the table, %v; want 1", n, err)
+	if err := d.QueryRow(`SELECT count(*) FROM pg_trigger WHERE tgrelid='identity_audit_log'::regclass AND NOT tgisinternal`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("%d triggers on the table, %v; want 2 (rows, truncate)", n, err)
 	}
 }
 
@@ -394,5 +425,89 @@ func TestListUsersAdminAndEnable(t *testing.T) {
 	}
 	if ok, err := d.EnableUser(987654321); ok || err != nil {
 		t.Errorf("EnableUser(unknown) = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// DisableUser keeps one enabled admin: the last enabled user with the global
+// admin role (from any source) is refused, other users are not, and two admins
+// disabling each other at the same moment cannot both succeed.
+func TestDisableUserKeepsAnAdmin(t *testing.T) {
+	_, d := openScratch(t, "disable_last_admin")
+	artex, err := d.GetUserByUsername("ARTEX")
+	if err != nil || artex == nil {
+		t.Fatalf("ARTEX: %+v, %v", artex, err)
+	}
+	mk := func(name, source, role, bindingSource string) *User {
+		t.Helper()
+		u, err := d.CreateUser(NewUser{Username: name, Source: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if role != "" {
+			if _, err := d.Exec(`INSERT INTO role_bindings (user_id, role, source) VALUES ($1, $2, $3)`, u.ID, role, bindingSource); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return u
+	}
+	a, b := mk("admin-a", UserSourceLocal, RoleAdmin, "local"), mk("admin-b", "oidc", RoleAdmin, "oidc")
+	op := mk("operator", UserSourceLocal, RoleOperator, "local")
+	disable := func(u *User) error {
+		t.Helper()
+		_, err := d.DisableUser(u.ID)
+		return err
+	}
+	if err := disable(op); err != nil {
+		t.Fatalf("disabling an operator: %v", err)
+	}
+	if err := disable(a); err != nil {
+		t.Fatalf("disabling an admin of three: %v", err)
+	}
+	// ARTEX is the last break-glass account and, with admin-b, one of two admins.
+	if err := disable(artex); !errors.Is(err, ErrLastBreakGlass) {
+		t.Fatalf("disabling the last break-glass admin: %v, want ErrLastBreakGlass", err)
+	}
+	if _, err := d.Exec(`UPDATE users SET is_break_glass=FALSE WHERE id=$1`, artex.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := disable(b); err != nil {
+		t.Fatalf("disabling an admin of two: %v", err)
+	}
+	if err := disable(artex); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("disabling the last admin: %v, want ErrLastAdmin", err)
+	}
+	if u, err := d.GetUserByID(artex.ID); err != nil || u == nil || u.DisabledAt != nil {
+		t.Errorf("the last admin after the refusal = %+v, %v; want it enabled", u, err)
+	}
+	// A user that is no admin is disabled whoever is left; a missing one is not found.
+	if ok, err := d.DisableUser(987654321); ok || err != nil {
+		t.Errorf("DisableUser of a missing user = %v, %v", ok, err)
+	}
+
+	// Two admins race to disable each other: one wins, the other is refused.
+	if ok, err := d.EnableUser(a.ID); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	for round := range 10 {
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i, u := range []*User{a, artex} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = d.DisableUser(u.ID)
+			}()
+		}
+		wg.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) || (errs[0] != nil && !errors.Is(errs[0], ErrLastAdmin)) || (errs[1] != nil && !errors.Is(errs[1], ErrLastAdmin)) {
+			t.Fatalf("round %d: errors %v and %v, want one success and one ErrLastAdmin", round, errs[0], errs[1])
+		}
+		var enabled int
+		if err := d.QueryRow(`SELECT count(*) FROM users WHERE id IN ($1, $2) AND disabled_at IS NULL`, a.ID, artex.ID).Scan(&enabled); err != nil || enabled != 1 {
+			t.Fatalf("round %d: %d of the two admins enabled (%v), want 1", round, enabled, err)
+		}
+		if _, err := d.Exec(`UPDATE users SET disabled_at=NULL WHERE id IN ($1, $2)`, a.ID, artex.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

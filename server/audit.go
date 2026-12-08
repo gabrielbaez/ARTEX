@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -50,10 +51,11 @@ func (s *Server) audit(r *http.Request, e db.AuditEvent) {
 
 // auditLimited is audit for an event an unauthenticated client can repeat
 // without limit (a request that is turned away before any attempt is counted):
-// at most one per event, reason and client address per auditThrottleEvery, so
-// a flood cannot fill the table.
+// at most one per event, reason and client per auditThrottleEvery (an IPv6
+// client is its /64), and auditGlobalPerMinute across all of them, so a flood
+// cannot fill the table.
 func (s *Server) auditLimited(r *http.Request, e db.AuditEvent) {
-	key := e.Event + "\x00" + e.Reason + "\x00" + clientIP(r, s.trustedProxies)
+	key := e.Event + "\x00" + e.Reason + "\x00" + auditClientKey(clientIP(r, s.trustedProxies))
 	if s.auditLimit.due(key, time.Now()) {
 		s.audit(r, e)
 	}
@@ -62,12 +64,29 @@ func (s *Server) auditLimited(r *http.Request, e db.AuditEvent) {
 const (
 	auditThrottleEvery = time.Minute
 	auditThrottleMax   = 10000 // tracked keys; past it the table starts over
+	// auditGlobalPerMinute bounds the throttled events of every key together,
+	// which per-address keys cannot: addresses are free to an IPv6 client and
+	// to a spoofed forwarding header behind a trusted proxy.
+	auditGlobalPerMinute = 60
 )
 
-// auditThrottle remembers when a key last got an event. Zero value is ready.
+// auditClientKey is the part of a throttle key that names the client: the
+// address, or for IPv6 its /64, which is what one subscriber gets.
+func auditClientKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || !addr.Is6() || addr.Is4In6() {
+		return ip
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
+// auditThrottle remembers when a key last got an event, and a bucket of
+// auditGlobalPerMinute tokens refilled evenly over a minute. Zero value is ready.
 type auditThrottle struct {
-	mu   sync.Mutex
-	last map[string]time.Time
+	mu     sync.Mutex
+	last   map[string]time.Time
+	tokens float64
+	refill time.Time
 }
 
 // due reports whether key may get an event at now, and if so records it.
@@ -77,6 +96,16 @@ func (t *auditThrottle) due(key string, now time.Time) bool {
 	if at, ok := t.last[key]; ok && now.Sub(at) < auditThrottleEvery {
 		return false
 	}
+	if t.refill.IsZero() {
+		t.tokens = auditGlobalPerMinute
+	} else {
+		t.tokens = min(auditGlobalPerMinute, t.tokens+now.Sub(t.refill).Seconds()*auditGlobalPerMinute/60)
+	}
+	t.refill = now
+	if t.tokens < 1 {
+		return false
+	}
+	t.tokens--
 	if t.last == nil || len(t.last) >= auditThrottleMax {
 		// ponytail: forgetting every key at the cap lets one more event per
 		// key through; a flood from the 10000 addresses it takes is still
