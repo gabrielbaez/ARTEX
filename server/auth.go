@@ -715,6 +715,14 @@ func (s *Server) issueSession(r *http.Request, version int64, u *db.User, ttl, i
 
 var errAccountDisabled = errors.New("account is disabled")
 
+// setRetryAfter sets Retry-After to wait rounded up to whole seconds and
+// returns those seconds.
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) int {
+	secs := int((wait + time.Second - 1) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	return secs
+}
+
 // issueSessionFailed answers a failed issueSession: 403 for a disabled
 // account, 503 for anything else.
 func issueSessionFailed(w http.ResponseWriter, err error) {
@@ -1185,8 +1193,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		secs := setRetryAfter(w, wait)
 		writeErr(w, 429, fmt.Sprintf("Too many password change attempts, try again in %d seconds", secs))
 		return
 	}
@@ -1397,8 +1404,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		secs := setRetryAfter(w, wait)
 		s.auditLimited(r, db.AuditEvent{Event: auditEventLogin, Outcome: db.AuditFailure, Reason: auditReasonRateLimited})
 		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
 		return
