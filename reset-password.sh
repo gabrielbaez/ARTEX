@@ -15,6 +15,10 @@
 # running process reads that version only at startup, so ARTEX must be restarted
 # after a reset.
 #
+# It refuses to run while single sign-on is active (an identity_providers row in
+# state 'active'): the password paths are closed then, and the way back is
+# `artex -identity-recover` on the host, which also revokes every session.
+#
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
 #                    info priority: args > --dsn/$ARTEX_PG_DSN > config.json database.*
@@ -50,7 +54,18 @@ ASSUME_YES=0
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "· $*" >&2; }
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+# write_failed <psql stderr> <hint>: the guard's exception gets its own message;
+# any other failure shows what psql said, then the hint.
+write_failed() {
+  local err="$1" hint="$2"
+  if [[ "$err" == *artex-sso-active* ]]; then
+    die "single sign-on is active, so the password paths are closed and nothing was changed. To get back in, run 'artex -identity-recover' on the host (Docker: docker compose exec artex /app/artex -identity-recover); see docs/OPS.md."
+  fi
+  [[ -z "$err" ]] || echo "$err" >&2
+  die "$hint"
+}
+
+usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # ---- Argument parsing -------------------------------------------------------
 while [[ $# -gt 0 ]]; do
@@ -155,6 +170,19 @@ export ARTEX_RESET_NEWPASS="$NEWPASS"
 SQL=$(cat <<SQL
 \\set ON_ERROR_STOP on
 \\getenv newpw ARTEX_RESET_NEWPASS
+-- BEGIN SSO GUARD
+-- Refuse while single sign-on is active; skipped on a database from before
+-- the identity tables. Nothing has been written yet.
+DO \$\$
+BEGIN
+  IF to_regclass('identity_providers') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM identity_providers WHERE state = 'active') THEN
+      RAISE EXCEPTION 'artex-sso-active';
+    END IF;
+  END IF;
+END
+\$\$;
+-- END SSO GUARD
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 BEGIN;
 INSERT INTO settings(key, value)
@@ -218,8 +246,8 @@ if [[ "$MODE" == "local" ]]; then
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
-  if ! printf '%s\n' "$SQL" | psql "${PSQL_ARGS[@]}" -v ON_ERROR_STOP=1 -q >/dev/null; then
-    die "write failed. If it reports a pgcrypto permission/missing error, use a role allowed to create extensions, or run CREATE EXTENSION pgcrypto manually first."
+  if ! err=$(printf '%s\n' "$SQL" | psql "${PSQL_ARGS[@]}" -v ON_ERROR_STOP=1 -q 2>&1 >/dev/null); then
+    write_failed "$err" "write failed. If it reports a pgcrypto permission/missing error, use a role allowed to create extensions, or run CREATE EXTENSION pgcrypto manually first."
   fi
 
 else
@@ -281,8 +309,8 @@ else
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   fi
 
-  if ! printf '%s\n' "$SQL" | "${EXEC_CMD[@]}" >/dev/null; then
-    die "write failed. Check the container name (-c), the database account (POSTGRES_* in .env), and that the role has pgcrypto permission."
+  if ! err=$(printf '%s\n' "$SQL" | "${EXEC_CMD[@]}" 2>&1 >/dev/null); then
+    write_failed "$err" "write failed. Check the container name (-c), the database account (POSTGRES_* in .env), and that the role has pgcrypto permission."
   fi
 fi
 

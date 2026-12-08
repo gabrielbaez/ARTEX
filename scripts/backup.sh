@@ -2,10 +2,15 @@
 # Backup the ARTEX database (and optionally the data directory) with rotation.
 #
 # Usage:
-#   scripts/backup.sh [--with-data] [--keep N] [--output-dir DIR]
+#   scripts/backup.sh [--with-data] [--with-keys] [--keep N] [--output-dir DIR]
 #
 #   --with-data    also archive the bind-mounted data/ directory (worker
 #                  artifacts, evidence, skills state) as a tar.gz
+#   --with-keys    also archive keys/secret.key and keys/jwt.key (mode 0600) as
+#                  a separate tar.gz. Without secret.key the sealed values in
+#                  a restored database (the single sign-on client secret, API
+#                  keys) cannot be opened. Move it off the host, away from the
+#                  dumps: that is why it is opt-in.
 #   --keep N       number of db dumps to keep (default 14; data archives rotate
 #                  to the same count)
 #   --output-dir   where to write (default backups/, relative to the repo root)
@@ -17,16 +22,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,16p' "$0" | sed -E 's/^# ?//'; }
+usage() { sed -n '2,22p' "$0" | sed -E 's/^# ?//'; }
 
 KEEP=14
 OUTPUT_DIR="backups"
 WITH_DATA=0
+WITH_KEYS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP="${2:?}"; shift 2 ;;
     --output-dir) OUTPUT_DIR="${2:?}"; shift 2 ;;
     --with-data) WITH_DATA=1; shift ;;
+    --with-keys) WITH_KEYS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -99,6 +106,27 @@ if [ "$WITH_DATA" -eq 1 ]; then
   echo "wrote $DATA_OUT ($(du -h "$DATA_OUT" | cut -f1))"
 fi
 
+if [ "$WITH_KEYS" -eq 1 ]; then
+  KEYS_OUT="$OUTPUT_DIR/artex-keys-$TS.tar.gz"
+  KEY_FILES=()
+  for f in keys/secret.key keys/jwt.key; do
+    [ -f "$f" ] && KEY_FILES+=("$f")
+  done
+  if [ "${#KEY_FILES[@]}" -eq 0 ]; then
+    echo "no keys/secret.key or keys/jwt.key here (a key given by ARTEX_SECRET_KEY has no file); nothing to archive" >&2
+    exit 1
+  fi
+  if ! (umask 077 && tar -czf "$KEYS_OUT" "${KEY_FILES[@]}") 2>"$OUTPUT_DIR/.tar.err"; then
+    rm -f "$KEYS_OUT"
+    echo "key archive failed (run as the user that owns keys/):" >&2
+    head -5 "$OUTPUT_DIR/.tar.err" >&2
+    rm -f "$OUTPUT_DIR/.tar.err"
+    exit 1
+  fi
+  rm -f "$OUTPUT_DIR/.tar.err"
+  echo "wrote $KEYS_OUT (${#KEY_FILES[@]} files, mode 0600): keep it off this host and away from the database dumps"
+fi
+
 prune() {
   ls -1t "$OUTPUT_DIR"/$1 2>/dev/null | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
     echo "pruning $old"
@@ -107,4 +135,5 @@ prune() {
 }
 prune 'artex-db-*.sql.gz'
 [ "$WITH_DATA" -eq 1 ] && prune 'artex-data-*.tar.gz'
+[ "$WITH_KEYS" -eq 1 ] && prune 'artex-keys-*.tar.gz'
 echo "backup complete ($KEEP newest kept)"
