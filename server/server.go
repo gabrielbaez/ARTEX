@@ -29,6 +29,7 @@ import (
 	"github.com/Autumn-27/artex/archivestore"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/ghidra"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
@@ -371,6 +372,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// restoring runtimes resumes workers that run shells, and MCP discovery starts
 	// stdio servers.
 	if s.scrubSecrets {
+		ghidra.CaptureEnv() // read per tool call; keep the key after the scrub
 		ScrubSecretEnv()
 	}
 	// Fill the tool cache for any enabled MCP that has none yet (notably the

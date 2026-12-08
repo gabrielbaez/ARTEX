@@ -21,6 +21,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,9 +47,28 @@ type Client struct {
 	http           *http.Client
 }
 
-// FromEnv builds a client from ARTEX_GHIDRA_URL and ARTEX_GHIDRA_API_KEY.
+// capturedKey holds ARTEX_GHIDRA_API_KEY as read by CaptureEnv; nil until then.
+var capturedKey atomic.Pointer[string]
+
+// CaptureEnv reads ARTEX_GHIDRA_API_KEY into package state so the server can
+// remove it from its environment (and with it from agent child processes)
+// without disabling the tools: FromEnv builds every client from the captured
+// value afterwards. Call it once at startup, before the scrub. ARTEX_GHIDRA_URL
+// is not captured: parseBaseURL rejects a URL with embedded credentials, so it
+// holds no secret and stays in the environment.
+func CaptureEnv() {
+	v := os.Getenv("ARTEX_GHIDRA_API_KEY")
+	capturedKey.Store(&v)
+}
+
+// FromEnv builds a client from ARTEX_GHIDRA_URL and ARTEX_GHIDRA_API_KEY. If
+// CaptureEnv has run, the key comes from there; otherwise from the environment.
 func FromEnv() *Client {
-	return New(os.Getenv("ARTEX_GHIDRA_URL"), os.Getenv("ARTEX_GHIDRA_API_KEY"))
+	key := os.Getenv("ARTEX_GHIDRA_API_KEY")
+	if p := capturedKey.Load(); p != nil {
+		key = *p
+	}
+	return New(os.Getenv("ARTEX_GHIDRA_URL"), key)
 }
 
 func ghidraTransport() *http.Transport {
