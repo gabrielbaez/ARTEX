@@ -2,6 +2,7 @@
 // Unmatched routes always return safe defaults ([] / {} / {ok:true}) so no page ever crashes.
 // Only entered via the http() short-circuit in api.ts when NEXT_PUBLIC_MOCK=1.
 
+import { ApiError } from "../api-fetch";
 import {
   classifyCompanyScopeLine,
   companyScopeRuleError,
@@ -20,6 +21,8 @@ import type {
   FindingRetest,
   FindingTraffic,
   FindingTrafficBinding,
+  IdentityConfig,
+  IdentityProvider,
   IntentAsset,
   ScopeRow,
   Task,
@@ -1040,6 +1043,175 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
   return route(m, path, seg, q, b) as T;
 }
 
+// ── identity admin: the draft → test → activate flow, in memory ─────────────────────────────────────────
+// Starts in password mode with no draft. Answers like the server: 400 {field}, 409 for a stale revision. A test
+// sign-in "passes" at once as user 1 (the mock admin) unless the issuer contains "notadmin", which returns
+// ?test=not_admin; a connection test fails for an issuer containing "bad"; an admin group of "conflict" makes a
+// save fail with a 409 (another admin saved first). The secret is never stored.
+// The state survives the full-page reload of a test sign-in (sessionStorage), as the server's would.
+const MOCK_ADMIN_ID = 1;
+const MOCK_IDENTITY_KEY = "artex-mock-identity";
+const mockIdentityState: { config: IdentityConfig; revision: number } = (() => {
+  try {
+    const saved = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(MOCK_IDENTITY_KEY);
+    if (saved) return JSON.parse(saved);
+  } catch {
+    // Storage blocked or unreadable: start fresh.
+  }
+  return {
+    config: {
+      mode: "local",
+      active: null,
+      draft: null,
+      callback_url: "https://artex.example.com/api/auth/oidc/callback",
+    },
+    revision: 0,
+  };
+})();
+
+function mockIdentityFail(status: number, error: string, body: Record<string, string> = {}): never {
+  throw new ApiError(error, status, body);
+}
+
+function mockIdentity(m: string, path: string, b: Record<string, unknown>): unknown {
+  try {
+    return mockIdentityRoute(m, path, b);
+  } finally {
+    try {
+      sessionStorage.setItem(MOCK_IDENTITY_KEY, JSON.stringify(mockIdentityState));
+    } catch {
+      // Storage blocked: the state lasts until the next reload.
+    }
+  }
+}
+
+function mockIdentityRoute(m: string, path: string, b: Record<string, unknown>): unknown {
+  const cfg = mockIdentityState.config;
+  const draft = cfg.draft;
+  if (path === "/admin/identity" && m === "GET") return structuredClone(cfg);
+  if (path === "/admin/identity/draft" && m === "PUT") {
+    const text = (key: string) => String(b[key] ?? "").trim();
+    // An admin group of "conflict" plays another admin who saved first: the revision moves under the caller.
+    if (draft && text("admin_group") === "conflict") draft.revision = ++mockIdentityState.revision;
+    if (Number(b.revision) !== (draft ? draft.revision : 0)) {
+      mockIdentityFail(409, "The draft changed since you loaded it; reload it and try again", { reason: "stale" });
+    }
+    const row = draft ?? cfg.active;
+    if (!text("issuer").startsWith("https://")) {
+      mockIdentityFail(400, "The issuer must be an absolute https URL without credentials, query or fragment", {
+        field: "issuer",
+      });
+    }
+    if (!text("client_id"))
+      mockIdentityFail(400, "The client ID is required (at most 256 characters)", { field: "client_id" });
+    const keepsSecret =
+      !!row?.client_secret_set && row.issuer === text("issuer") && row.client_id === text("client_id");
+    if (!b.client_secret && !keepsSecret) {
+      mockIdentityFail(400, "Enter the client secret again when the issuer or client ID changes", {
+        field: "client_secret",
+      });
+    }
+    if (!text("redirect_url").endsWith("/api/auth/oidc/callback")) {
+      mockIdentityFail(400, "The redirect URL must be an https URL whose path is exactly /api/auth/oidc/callback", {
+        field: "redirect_url",
+      });
+    }
+    if (!text("admin_group")) {
+      mockIdentityFail(400, "The admin group is required: without it no one could administer ARTEX after activation", {
+        field: "admin_group",
+      });
+    }
+    const session = Number(b.session_ttl_seconds);
+    if (!(session >= 900 && session <= 2592000)) {
+      mockIdentityFail(400, "The session lifetime must be between 15 minutes and 30 days", {
+        field: "session_ttl_seconds",
+      });
+    }
+    const idle = Number(b.idle_ttl_seconds);
+    if (!(idle >= 300 && idle <= session)) {
+      mockIdentityFail(400, "The idle limit must be at least 5 minutes and no longer than the session lifetime", {
+        field: "idle_ttl_seconds",
+      });
+    }
+    const now = new Date().toISOString();
+    const next: IdentityProvider = {
+      id: draft ? draft.id : "idp-mock-draft",
+      state: "draft",
+      issuer: text("issuer"),
+      client_id: text("client_id"),
+      client_secret_set: true,
+      redirect_url: text("redirect_url"),
+      scopes: text("scopes"),
+      groups_claim: text("groups_claim"),
+      admin_group: text("admin_group"),
+      operator_group: text("operator_group"),
+      approver_group: text("approver_group"),
+      session_ttl_seconds: session,
+      idle_ttl_seconds: idle,
+      revision: ++mockIdentityState.revision,
+      tested_revision: null,
+      tested_by_user_id: null,
+      tested: false,
+      tested_by: null,
+      created_at: draft ? draft.created_at : now,
+      updated_at: now,
+    };
+    cfg.draft = next;
+    cfg.callback_url = next.redirect_url;
+    return structuredClone(next);
+  }
+  if (path === "/admin/identity/draft" && m === "DELETE") {
+    if (!draft) mockIdentityFail(404, "There is no draft");
+    cfg.draft = null;
+    return { discarded: true };
+  }
+  if (!draft)
+    mockIdentityFail(path === "/admin/identity/activate" ? 409 : 404, "There is no draft", { reason: "not_tested" });
+  if (path === "/admin/identity/draft/test" && m === "POST") {
+    return draft.issuer.includes("bad")
+      ? {
+          ok: false,
+          reason: "unreachable",
+          detail:
+            "The provider could not be reached (name lookup, connection or certificate failed). Check the issuer address and its certificate.",
+        }
+      : {
+          ok: true,
+          reason: "ok",
+          detail:
+            "The provider answered: the issuer matches and the authorization, token and keys endpoints are https.",
+        };
+  }
+  if (path === "/admin/identity/draft/test-login" && m === "POST") {
+    if (Number(b.revision) !== draft.revision)
+      mockIdentityFail(409, "The draft changed since you loaded it", { reason: "stale" });
+    if (draft.issuer.includes("notadmin")) return { authorize_url: "/system/identity/?test=not_admin" };
+    Object.assign(draft, {
+      tested: true,
+      tested_revision: draft.revision,
+      tested_by_user_id: MOCK_ADMIN_ID,
+      tested_by: "ARTEX",
+    });
+    return { authorize_url: "/system/identity/?test=ok" };
+  }
+  if (path === "/admin/identity/activate" && m === "POST") {
+    if (!draft.tested || draft.revision !== Number(b.revision) || draft.tested_by_user_id !== MOCK_ADMIN_ID) {
+      mockIdentityFail(
+        409,
+        "The draft must pass a test sign-in by you, at its current revision, before it can be activated",
+        {
+          reason: "not_tested",
+        },
+      );
+    }
+    cfg.active = { ...draft, state: "active" };
+    cfg.draft = null;
+    cfg.mode = "oidc";
+    return { mode: "oidc" };
+  }
+  return { ok: true };
+}
+
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
 
@@ -1105,36 +1277,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       roles: ["admin", "operator", "approver"].map((role) => ({ role, company_id: null, source: "local" })),
     };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
-
-  // ── identity admin: single sign-on active, no draft ──
-  if (path === "/admin/identity" && m === "GET")
-    return {
-      mode: "oidc",
-      active: {
-        id: "idp-mock",
-        state: "active",
-        issuer: "https://dev-123456.okta.com/oauth2/default",
-        client_id: "0oa1mockclient",
-        client_secret_set: true,
-        redirect_url: "https://artex.example.com/api/auth/oidc/callback",
-        scopes: "openid profile email groups",
-        groups_claim: "groups",
-        admin_group: "artex-admins",
-        operator_group: "artex-operators",
-        approver_group: "",
-        session_ttl_seconds: 28800,
-        idle_ttl_seconds: 3600,
-        revision: 3,
-        tested_revision: 3,
-        tested_by_user_id: 1,
-        tested: true,
-        tested_by: "ARTEX",
-        created_at: "2026-12-01T09:00:00Z",
-        updated_at: "2026-12-02T10:30:00Z",
-      },
-      draft: null,
-      callback_url: "https://artex.example.com/api/auth/oidc/callback",
-    };
+  if (path.startsWith("/admin/identity")) return mockIdentity(m, path, b);
 
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
