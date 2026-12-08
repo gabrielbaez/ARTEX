@@ -303,7 +303,11 @@ func TestIdentityDraftSecretIsWriteOnly(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(changed), "client_secret") || !strings.Contains(fmt.Sprint(changed), "issuer") {
 		t.Errorf("first save changed = %v, want field names incl. client_secret", changed)
 	}
-	list := e.api("GET", "/api/admin/audit?limit=200", "")
+	list := e.api("GET", "/api/admin/identity/audit?limit=200", "")
+	wantStatus(t, list, 200)
+	if !strings.Contains(list.Body.String(), "identity.draft_saved") {
+		t.Fatalf("the audit list does not show the saves: %s", list.Body.String())
+	}
 	for _, secret := range []string{idpClientSecret, "a-new-secret-value"} {
 		wantNoneOf(t, "audit list", list.Body.String(), secret)
 		wantNoneOf(t, "logs", logs.String(), secret)
