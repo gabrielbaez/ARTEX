@@ -2974,8 +2974,6 @@
   "Your account is not in the admin group the draft maps. Check the admin group name and that your Okta user is assigned to it.": "Hesabınız, taslağın eşlediği yönetici grubunda değil. Yönetici grubu adını ve Okta kullanıcınızın o gruba atanmış olduğunu denetleyin.",
   "Your ARTEX session ended during the test": "ARTEX oturumunuz test sırasında sona erdi",
   "Sign in to ARTEX again as an admin, then start the test sign-in again.": "ARTEX'te yeniden yönetici olarak oturum açın, ardından oturum açma testini yeniden başlatın.",
-  "The test sign-in ended with an unknown result ({code})": "Oturum açma testi bilinmeyen bir sonuçla bitti ({code})",
-  "Start it again. If it keeps happening, look at the identity audit log.": "Yeniden başlatın. Sürekli olursa kimlik denetim günlüğüne bakın.",
   "The provider answered": "Sağlayıcı yanıt verdi",
   "The issuer was refused": "Yayıncı reddedildi",
   "The provider's endpoints are missing or not https": "Sağlayıcının uç noktaları eksik veya https değil",
@@ -3061,5 +3059,7 @@
   "Reason": "Neden",
   "No events": "Olay yok",
   "Failure": "Başarısız",
-  "Audit log": "Denetim günlüğü"
+  "Audit log": "Denetim günlüğü",
+  "The test sign-in result could not be read": "Test oturum açma sonucu okunamadı",
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Test oturum açmayı yeniden başlatın. Sürerse kimlik denetim günlüğüne bakın."
 }

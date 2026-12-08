@@ -46,6 +46,23 @@ export function fieldForServer(name: string | undefined): FormField | null {
   return name !== undefined && Object.hasOwn(SERVER_FIELDS, name) ? SERVER_FIELDS[name] : null;
 }
 
+/**
+ * The codes the callback of a test sign-in puts in /system/identity/?test=<code> (server/oidc_draft.go): "ok",
+ * the sign-in error codes, and the ones only a test has.
+ */
+export const TEST_LOGIN_CODES = [
+  "ok",
+  "state",
+  "provider",
+  "token",
+  "unavailable",
+  "rate_limited",
+  "stale",
+  "groups",
+  "not_admin",
+  "session",
+] as const;
+
 export type ConnectionCheck = { revision: number; result: IdentityConnectionTest };
 
 export type IdentityRequestKey = "load" | "save" | "discard" | "connection" | "testLogin" | "activate";
@@ -59,8 +76,13 @@ export type IdentityAuthState = {
   errors: Partial<Record<FormField, string>>;
   /** The last connection check, and the draft revision it was run for. */
   connection: ConnectionCheck | null;
-  /** The code of a test sign-in that just returned (?test=<code>); null once dismissed. */
+  /** The code of a test sign-in that just returned (?test=<code>); null once dismissed. Read it with shownTestOutcome. */
   testOutcome: string | null;
+  /**
+   * A typed client secret was dropped because the issuer or client ID moved under it (a reload after a 409): the
+   * secret has to be typed again for the settings that are shown now.
+   */
+  secretReentry: boolean;
   requests: Requests<IdentityRequestKey>;
 };
 
@@ -117,10 +139,13 @@ export function blankForm(callbackUrl: string): DraftForm {
   };
 }
 
-// baseForm is what the form shows for a configuration: the draft, else the active provider (a new draft starts
-// from it), else a blank one.
+/** The provider row the form shows: the draft, else the active provider (a new draft starts from it), else none. */
+export function shownProvider(config: IdentityConfig | null): IdentityProvider | null {
+  return config?.draft ?? config?.active ?? null;
+}
+
 function baseForm(config: IdentityConfig): DraftForm {
-  const row = config.draft ?? config.active;
+  const row = shownProvider(config);
   return row ? formFromProvider(row) : blankForm(config.callback_url);
 }
 
@@ -133,6 +158,7 @@ export function initIdentityAuthState(): IdentityAuthState {
     errors: {},
     connection: null,
     testOutcome: null,
+    secretReentry: false,
     requests: createRequests(["load", "save", "discard", "connection", "testLogin", "activate"]),
   };
 }
@@ -144,11 +170,24 @@ export function identityAuthReducer(state: IdentityAuthState, action: IdentityAu
   switch (action.type) {
     case "configLoaded": {
       const base = baseForm(action.config);
-      if (!action.keepTyped) return { ...state, config: action.config, base, form: base, errors: {} };
+      if (!action.keepTyped) {
+        return { ...state, config: action.config, base, form: base, errors: {}, secretReentry: false };
+      }
       // Keep what the admin typed (a field that differs from the base they were editing); everything else takes the new base.
       const form = { ...base };
       for (const f of FORM_FIELDS) if (state.form[f] !== state.base[f]) form[f] = state.form[f];
-      return { ...state, config: action.config, base, form };
+      // A secret typed for the issuer and client ID that were shown must not be saved against others: if another
+      // admin moved either, drop it and ask for it again.
+      const moved = base.issuer !== state.base.issuer || base.clientId !== state.base.clientId;
+      const dropped = moved && state.form.clientSecret !== "";
+      if (dropped) form.clientSecret = "";
+      return {
+        ...state,
+        config: action.config,
+        base,
+        form,
+        secretReentry: dropped || (state.secretReentry && form.clientSecret === ""),
+      };
     }
     case "fieldChanged": {
       const { [action.field]: _cleared, ...errors } = state.errors;
@@ -162,7 +201,7 @@ export function identityAuthReducer(state: IdentityAuthState, action: IdentityAu
         draft: action.draft,
         callback_url: action.draft.redirect_url || state.config.callback_url,
       };
-      return { ...state, config, base, form: base, errors: {}, testOutcome: null };
+      return { ...state, config, base, form: base, errors: {}, testOutcome: null, secretReentry: false };
     }
     case "fieldsRejected":
       return { ...state, errors: action.errors };
@@ -188,7 +227,8 @@ export function isDirty(state: IdentityAuthState): boolean {
  * the active provider a new draft starts from.
  */
 export function secretRequired(state: IdentityAuthState): boolean {
-  const row = state.config?.draft ?? state.config?.active ?? null;
+  const row = shownProvider(state.config);
+  if (state.secretReentry && state.form.clientSecret === "") return true;
   if (!row?.client_secret_set) return true;
   return state.form.issuer.trim() !== row.issuer || state.form.clientId.trim() !== row.client_id;
 }
@@ -207,7 +247,7 @@ function seconds(value: string, baseValue: string, baseSeconds: number | undefin
  */
 export function buildDraftInput(state: IdentityAuthState): IdentityDraftInput {
   const { form, base, config } = state;
-  const row = config?.draft ?? config?.active ?? null;
+  const row = shownProvider(config);
   return {
     revision: config?.draft?.revision ?? 0,
     issuer: form.issuer.trim(),
@@ -237,6 +277,27 @@ export function testLoginBlock(state: IdentityAuthState): TestLoginBlock | null 
   return isDirty(state) ? "unsaved" : null;
 }
 
+// Whether the draft passed a test sign-in by the signed-in admin (meId): the check both the button and the
+// explanation of a refusal rest on. The server compares the user id, so this does too.
+function testedBy(draft: IdentityProvider, meId: number | null): "ok" | "not_tested" | "other_admin" {
+  if (!draft.tested) return "not_tested";
+  return draft.tested_by_user_id !== null && draft.tested_by_user_id === meId ? "ok" : "other_admin";
+}
+
+/**
+ * The test sign-in result to show for a returned code, or "unreadable" for a code this page does not know. "Passed"
+ * is believed only when the draft as loaded says it is tested by the signed-in admin: a link someone sends cannot
+ * make the page claim a pass.
+ */
+export function shownTestOutcome(state: IdentityAuthState, meId: number | null): string | null {
+  const code = state.testOutcome;
+  if (code === null) return null;
+  if (!(TEST_LOGIN_CODES as readonly string[]).includes(code)) return "unreadable";
+  const draft = state.config?.draft;
+  if (code === "ok" && !(draft && testedBy(draft, meId) === "ok")) return "unreadable";
+  return code;
+}
+
 /**
  * Why the draft cannot be activated now, or null when it can: it is saved, and the signed-in admin (meId) passed a
  * test sign-in for exactly this revision. The server decides again; this only spares the click.
@@ -246,8 +307,8 @@ export function activationBlock(state: IdentityAuthState, meId: number | null): 
   const draft = state.config?.draft;
   if (!draft) return "no_draft";
   if (isDirty(state)) return "unsaved";
-  if (!draft.tested) return "not_tested";
-  return draft.tested_by_user_id !== null && draft.tested_by_user_id === meId ? null : "other_admin";
+  const status = testedBy(draft, meId);
+  return status === "ok" ? null : status;
 }
 
 /**
@@ -262,7 +323,6 @@ export function activationConflict(
 ): ActivationConflict {
   if (!fresh) return "gone";
   if (fresh.revision !== sent) return "changed";
-  if (!fresh.tested) return "not_tested";
-  if (fresh.tested_by_user_id !== meId) return "other_admin";
-  return "unknown";
+  const status = testedBy(fresh, meId);
+  return status === "ok" ? "unknown" : status;
 }

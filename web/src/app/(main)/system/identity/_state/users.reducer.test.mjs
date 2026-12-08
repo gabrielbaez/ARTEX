@@ -83,16 +83,21 @@ test("revoking your own sessions is flagged as signing you out", () => {
   assert.equal(revokesOwnSession(user(7), null), false);
 });
 
-test("the server's three refusals are explained and anything else passes through", () => {
-  const sentences = [
-    "You cannot disable your own account",
-    "The last enabled break-glass account cannot be disabled",
-    "The last enabled admin cannot be disabled",
+test("the server's three refusals are explained by their reason code, and anything else passes through", () => {
+  const refusals = [
+    ["self", "You cannot disable your own account"],
+    ["last_break_glass", "The last enabled break-glass account cannot be disabled"],
+    ["last_admin", "The last enabled admin cannot be disabled"],
   ];
-  const texts = sentences.map(userConflictText);
-  for (const [i, text] of texts.entries()) assert.notEqual(text, sentences[i]);
+  const texts = refusals.map(([reason, sentence]) => userConflictText(reason, sentence));
+  for (const [i, text] of texts.entries()) assert.notEqual(text, refusals[i][1]);
   assert.equal(new Set(texts).size, 3);
-  assert.equal(userConflictText("Something else"), "Something else");
+  // The reason decides, not the sentence: a reworded sentence is still explained.
+  assert.equal(userConflictText("self", "Reworded"), texts[0]);
+  // No reason or an unknown one shows the server's sentence, even when it is one of the old three.
+  assert.equal(userConflictText(undefined, "Something else"), "Something else");
+  assert.equal(userConflictText("new_reason", "Something else"), "Something else");
+  assert.equal(userConflictText(undefined, refusals[0][1]), refusals[0][1]);
 });
 
 test("names, sources and roles fall back to what the server sent", () => {

@@ -58,22 +58,20 @@ export function roleLabel(role: string): string {
   return role;
 }
 
-// The sentences the server answers a refused disable with (409, server/admin_users.go). It sends no code, only the
-// sentence, so these are matched whole; anything else is shown as the server wrote it.
-const SELF = "You cannot disable your own account";
-const LAST_BREAK_GLASS = "The last enabled break-glass account cannot be disabled";
-const LAST_ADMIN = "The last enabled admin cannot be disabled";
-
-/** The server's refusal of a user change, explained: what it means and what to do. */
-export function userConflictText(serverMessage: string): string {
-  switch (serverMessage) {
-    case SELF:
+/**
+ * The server's refusal of a user change (409), explained: what it means and what to do. `reason` is the code the server
+ * sends beside its sentence (server/admin_users.go: the same codes as the audit log); a refusal with no known code is
+ * shown as the server wrote it.
+ */
+export function userConflictText(reason: string | undefined, serverMessage: string): string {
+  switch (reason) {
+    case "self":
       return t("You cannot disable your own account. Ask another admin to do it.");
-    case LAST_BREAK_GLASS:
+    case "last_break_glass":
       return t(
         "This is the last enabled break-glass account, the way back in if single sign-on fails. It cannot be disabled.",
       );
-    case LAST_ADMIN:
+    case "last_admin":
       return t("This is the last enabled admin. Make another user an admin in Okta first, then try again.");
   }
   return serverMessage;

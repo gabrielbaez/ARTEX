@@ -443,8 +443,8 @@ func TestAdminUserDisableEnable(t *testing.T) {
 
 	self := a.do("PATCH", fmt.Sprintf("/api/admin/users/%d", admin.ID), adminTok, `{"disabled":true}`)
 	wantStatus(t, self, 409)
-	if body := jsonBody[map[string]string](t, self)["error"]; body != errDisableSelf {
-		t.Errorf("self-disable body = %q, want the fixed message", body)
+	if body := jsonBody[map[string]string](t, self); body["error"] != errDisableSelf || body["reason"] != "self" {
+		t.Errorf("self-disable body = %v, want the fixed message and reason self", body)
 	}
 	if got := protectedStatus(a.s, adminTok); got != 200 {
 		t.Errorf("the caller's own session after a refused self-disable: %d, want 200", got)
@@ -474,8 +474,8 @@ func TestAdminUserDisableEnable(t *testing.T) {
 	// The last enabled break-glass account, another admin trying.
 	glass := a.do("PATCH", fmt.Sprintf("/api/admin/users/%d", artexID(t, a.pg)), adminTok, `{"disabled":true}`)
 	wantStatus(t, glass, 409)
-	if body := jsonBody[map[string]string](t, glass)["error"]; body != errDisableLastGlass {
-		t.Errorf("last break-glass body = %q, want the fixed message", body)
+	if body := jsonBody[map[string]string](t, glass); body["error"] != errDisableLastGlass || body["reason"] != "last_break_glass" {
+		t.Errorf("last break-glass body = %v, want the fixed message and reason last_break_glass", body)
 	}
 
 	wantStatus(t, a.do("PATCH", "/api/admin/users/999999999", adminTok, `{"disabled":true}`), 404)
@@ -759,8 +759,8 @@ AND EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=users.id AND b.role='a
 
 	w := a.do("PATCH", fmt.Sprintf("/api/admin/users/%d", target.ID), tok, `{"disabled":true}`)
 	wantStatus(t, w, 409)
-	if !strings.Contains(w.Body.String(), errDisableLastAdmin) {
-		t.Errorf("body = %s, want %q", w.Body.String(), errDisableLastAdmin)
+	if body := jsonBody[map[string]string](t, w); body["error"] != errDisableLastAdmin || body["reason"] != "last_admin" {
+		t.Errorf("body = %v, want the fixed message and reason last_admin", body)
 	}
 	wantAudit(t, auditSince(t, a.pg, mark), "user.disabled", "failure", "last_admin")
 	if u, err := a.pg.GetUserByID(target.ID); err != nil || u == nil || u.DisabledAt != nil {

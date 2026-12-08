@@ -2974,8 +2974,6 @@
   "Your account is not in the admin group the draft maps. Check the admin group name and that your Okta user is assigned to it.": "你的账户不在草稿所映射的管理员组中。请检查管理员组名称，并确认你的 Okta 用户已分配到该组。",
   "Your ARTEX session ended during the test": "你的 ARTEX 会话在测试期间已结束",
   "Sign in to ARTEX again as an admin, then start the test sign-in again.": "请重新以管理员身份登录 ARTEX，然后重新发起测试登录。",
-  "The test sign-in ended with an unknown result ({code})": "测试登录以未知结果结束（{code}）",
-  "Start it again. If it keeps happening, look at the identity audit log.": "请重新发起。如果持续出现，请查看身份审计日志。",
   "The provider answered": "提供方已响应",
   "The issuer was refused": "签发者被拒绝",
   "The provider's endpoints are missing or not https": "提供方的端点缺失或不是 https",
@@ -3061,5 +3059,7 @@
   "Reason": "原因",
   "No events": "没有事件",
   "Failure": "失败",
-  "Audit log": "审计日志"
+  "Audit log": "审计日志",
+  "The test sign-in result could not be read": "无法读取测试登录的结果",
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "请重新开始测试登录。如果问题持续，请查看身份审计日志。"
 }

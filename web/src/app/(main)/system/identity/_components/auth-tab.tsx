@@ -22,6 +22,7 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
+import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 
 import {
@@ -34,6 +35,8 @@ import {
   initIdentityAuthState,
   isDirty,
   secretRequired,
+  shownProvider,
+  shownTestOutcome,
   testLoginBlock,
 } from "../_state/identity-auth.reducer";
 import { DraftFields, fieldId } from "./draft-form";
@@ -41,20 +44,11 @@ import {
   activationBlockText,
   activationConflictText,
   connectionTitle,
+  redirectTarget,
   testLoginBlockText,
   testLoginOutcome,
 } from "./identity-text";
 import { ActiveConfigCard, CallbackCard, StatusCard } from "./status-cards";
-
-// redirectTarget is the address of a test sign-in as a full URL when it is http(s), else null: only a web address is ever navigated to.
-function redirectTarget(raw: string): string | null {
-  try {
-    const url = new URL(raw, window.location.origin);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 
 // The Authentication tab: the sign-in mode, the provider in use, and the draft that can replace it.
 // The flow is: save the draft, test the connection, test a sign-in as an admin, activate.
@@ -85,6 +79,13 @@ export function AuthTab() {
     void load(false);
   }, [load]);
 
+  // A page restored from the browser's cache (Back from the provider) keeps its state: free the test sign-in button.
+  React.useEffect(() => {
+    const onShow = () => dispatch({ type: "request/finished", key: "testLogin" });
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
+
   // A test sign-in comes back to /system/identity/?test=<code>. Take the code, then drop it from the URL so a reload
   // does not show it again. The load above runs on this fresh page, so the draft it shows already has the result.
   React.useEffect(() => {
@@ -100,6 +101,15 @@ export function AuthTab() {
   const loginBlock = testLoginBlock(state);
   const connection = currentConnection(state);
 
+  // rejectField shows a 400 that names a form field next to it and returns true; any other error is left to the caller.
+  function rejectField(err: Error): boolean {
+    const field = err instanceof ApiError && err.status === 400 ? fieldForServer(err.field) : null;
+    if (!field) return false;
+    dispatch({ type: "fieldsRejected", errors: { [field]: err.message } });
+    document.getElementById(fieldId(field))?.focus();
+    return true;
+  }
+
   async function save(fromActive: boolean) {
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -109,14 +119,10 @@ export function AuthTab() {
       toast.success(fromActive ? t("Draft created from the active configuration") : t("Draft saved"));
     } catch (e) {
       const err = e as Error;
-      const field = err instanceof ApiError && err.status === 400 ? fieldForServer(err.field) : null;
       if (err instanceof ApiError && err.status === 409) {
         await load(true);
         toast.error(t("Someone else changed the draft; review and save again."));
-      } else if (field) {
-        dispatch({ type: "fieldsRejected", errors: { [field]: err.message } });
-        document.getElementById(fieldId(field))?.focus();
-      } else {
+      } else if (!rejectField(err)) {
         toast.error(t("Save failed: {error}", { error: err.message }));
       }
     } finally {
@@ -157,15 +163,24 @@ export function AuthTab() {
     if (!draft) return;
     dispatch({ type: "request/started", key: "testLogin" });
     try {
-      const target = redirectTarget((await api.identityTestLogin(draft.revision)).authorize_url);
+      const target = redirectTarget(
+        (await api.identityTestLogin(draft.revision)).authorize_url,
+        window.location.origin,
+        MOCK,
+      );
       if (!target) throw new Error(t("The server returned no sign-in address"));
-      // A full-page redirect: the provider sends the browser back to /system/identity/?test=<code>.
+      // A full-page redirect: the provider sends the browser back to /system/identity/?test=<code>. The button stays
+      // busy until then, so a second click cannot start a second test; the pageshow effect frees it if the browser
+      // comes back to this page from its cache (Back).
       window.location.assign(target);
+      return;
     } catch (e) {
       const err = e as Error;
       if (err instanceof ApiError && err.status === 409) {
         await load(true);
         toast.error(t("Someone else changed the draft; review and save again."));
+      } else if (rejectField(err)) {
+        // A setting the server refused for the test (for example the scopes): shown next to its field.
       } else if (err instanceof ApiError && err.status === 502 && err.reason) {
         // The provider could not be used: the same answer as a failed connection test.
         dispatch({
@@ -176,10 +191,8 @@ export function AuthTab() {
       } else {
         toast.error(t("Test sign-in failed: {error}", { error: err.message }));
       }
-    } finally {
-      // Also after a redirect: a page restored by the Back button must not stay busy.
-      dispatch({ type: "request/finished", key: "testLogin" });
     }
+    dispatch({ type: "request/finished", key: "testLogin" });
   }
 
   async function activate() {
@@ -218,8 +231,10 @@ export function AuthTab() {
     );
   }
 
-  const outcome = state.testOutcome === null ? null : testLoginOutcome(state.testOutcome);
-  const secretSet = (draft ?? config.active)?.client_secret_set ?? false;
+  const shownCode = shownTestOutcome(state, meId);
+  const outcome = shownCode === null ? null : testLoginOutcome(shownCode);
+  const shown = shownProvider(config);
+  const secretSet = shown ? shown.client_secret_set : false;
   // With an active provider and no draft yet, a draft starts as a copy of it; in local mode it starts blank.
   const startFromActive = draft === null && config.active !== null;
 
