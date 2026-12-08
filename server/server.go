@@ -1183,7 +1183,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
+	securedAPI := s.cors(s.requireAuth(s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Posture is a live security snapshot. Set no-store before auth so counts
 		// and 401/503 responses cannot be reused from a browser or proxy cache.
@@ -4986,16 +4986,16 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 // cross-origin session, but it was still the wrong default for an authenticated
 // API. The loopback exception only reflects a loopback Origin against a
 // loopback target, so a remote page cannot read the API through it.
-func cors(next http.Handler) http.Handler {
+func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := origin != "" && (originMatchesRequest(r) || loopbackOrigin(r))
+		allowed := origin != "" && (s.originMatchesRequest(r) || loopbackOrigin(r))
 		if origin != "" {
 			w.Header().Add("Vary", "Origin")
 		}
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(204)
