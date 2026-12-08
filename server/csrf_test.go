@@ -33,7 +33,7 @@ func csrfRequest(method, path, body string, headers map[string]string) *http.Req
 // is put there by the caller and is the only session. requireAuth is
 // exercised directly, without a database.
 func TestCookieIsNeverASession(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

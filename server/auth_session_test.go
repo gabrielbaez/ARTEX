@@ -44,10 +44,12 @@ func signLegacyJWT(key []byte, version int64, iat, exp *jwt.NumericDate) (string
 	}).SignedString(key)
 }
 
-// memSessions is an in-memory sessionStore. err, when set, fails every call.
-// onGet, when set, runs inside GetSession after the row is read.
+// memSessions is an in-memory sessionStore with one user (ARTEX, id 1, unless
+// a test changes it). err, when set, fails every call. onGet, when set, runs
+// inside GetSession after the row is read.
 type memSessions struct {
 	mu      sync.Mutex
+	user    *db.User
 	rows    map[string]*db.UserSession
 	gets    int
 	touches int
@@ -55,10 +57,19 @@ type memSessions struct {
 	onGet   func(id string)
 }
 
-func newMemSessions() *memSessions { return &memSessions{rows: map[string]*db.UserSession{}} }
+func newMemSessions() *memSessions {
+	return &memSessions{rows: map[string]*db.UserSession{},
+		user: &db.User{ID: 1, Username: artexUsername, DisplayName: artexUsername}}
+}
 
-func (m *memSessions) GetUserByUsername(string) (*db.User, error) {
-	return &db.User{ID: 1, Username: artexUsername}, m.err
+func (m *memSessions) GetUserByUsername(name string) (*db.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil || !strings.EqualFold(name, m.user.Username) {
+		return nil, m.err
+	}
+	c := *m.user
+	return &c, nil
 }
 
 func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, ip string) (*db.UserSession, error) {
@@ -67,7 +78,11 @@ func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, 
 	if m.err != nil {
 		return nil, m.err
 	}
-	s := &db.UserSession{ID: id, UserID: userID, ExpiresAt: exp, UserAgent: ua, ClientIP: ip}
+	if m.user.DisabledAt != nil {
+		return nil, db.ErrUserDisabled
+	}
+	s := &db.UserSession{ID: id, UserID: userID, ExpiresAt: exp, UserAgent: ua, ClientIP: ip,
+		Username: m.user.Username, DisplayName: m.user.DisplayName}
 	m.rows[id] = s
 	return s, nil
 }
@@ -82,6 +97,7 @@ func (m *memSessions) GetSession(id string) (*db.UserSession, error) {
 	var row *db.UserSession
 	if s, ok := m.rows[id]; ok {
 		c := *s
+		c.UserDisabled = m.user.DisabledAt != nil
 		row = &c
 	}
 	onGet := m.onGet
@@ -206,6 +222,13 @@ func TestLoginCreatesSessionRow(t *testing.T) {
 	if u, _ := s.m.pg.GetUserByUsername(artexUsername); u == nil || row.UserID != u.ID {
 		t.Errorf("row user = %d, want the ARTEX user", row.UserID)
 	}
+	u, _ := s.m.pg.GetUserByUsername(artexUsername)
+	if claims.Subject != strconv.FormatInt(u.ID, 10) {
+		t.Errorf("sub = %q, want the user id %d", claims.Subject, u.ID)
+	}
+	if p, err := s.checkSession(tok); err != nil || p == nil || p.UserID != u.ID || p.Username != artexUsername || p.SessionID != jti {
+		t.Errorf("principal = %+v, %v; want ARTEX with the session id", p, err)
+	}
 	if got := protectedStatus(s, tok); got != 200 {
 		t.Fatalf("fresh session: status %d", got)
 	}
@@ -233,7 +256,7 @@ func TestRevokedOrExpiredSessionIsRejected(t *testing.T) {
 
 	// A well-signed token whose jti has no row.
 	exp := time.Now().Add(time.Hour)
-	forged, err := signSessionJWT(s.jwtKey, s.pwdVersion.Load(), "no-such-session", exp)
+	forged, err := signSessionJWT(s.jwtKey, s.pwdVersion.Load(), 1, "no-such-session", exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,12 +425,12 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 	if !c.touchDue("a", now) || c.touchDue("a", now.Add(30*time.Second)) || !c.touchDue("a", now.Add(sessionTouchInterval)) {
 		t.Error("touch not limited to once per interval")
 	}
-	c.remember("b", c.generation(), now, now.Add(time.Hour))
-	if !c.fresh("b", now.Add(sessionRecheck-time.Millisecond)) || c.fresh("b", now.Add(sessionRecheck)) {
+	c.remember("b", c.generation(), now, now.Add(time.Hour), sessionUser{})
+	if !isFresh(&c, "b", now.Add(sessionRecheck-time.Millisecond)) || isFresh(&c, "b", now.Add(sessionRecheck)) {
 		t.Error("an active row is not trusted for exactly sessionRecheck")
 	}
-	c.remember("c", c.generation(), now, now.Add(time.Millisecond))
-	if c.fresh("c", now.Add(time.Millisecond)) {
+	c.remember("c", c.generation(), now, now.Add(time.Millisecond), sessionUser{})
+	if isFresh(&c, "c", now.Add(time.Millisecond)) {
 		t.Error("a row is trusted past its expiry")
 	}
 	for i := range sessionCacheMax + 10 {
@@ -437,6 +460,11 @@ func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
 	if s.sessionOK(tok) {
 		t.Error("a session revoked by another process is still accepted after sessionRecheck")
 	}
+}
+
+func isFresh(c *sessionCache, id string, now time.Time) bool {
+	_, ok := c.fresh(id, now)
+	return ok
 }
 
 // expireCacheEntries makes every cached session check stale, as if
@@ -481,7 +509,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 	if _, touches := store.counts(); touches != 1 {
 		t.Fatalf("touches = %d, want 1: the second check must not touch", touches)
 	}
-	if s.sessCache.fresh(jti, time.Now()) {
+	if isFresh(&s.sessCache, jti, time.Now()) {
 		t.Fatal("a session revoked during the check was cached")
 	}
 	if s.sessionOK(tok) {
@@ -512,7 +540,7 @@ func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 	if _, touches := store.counts(); touches != 1 {
 		t.Fatalf("touches = %d, want 1", touches)
 	}
-	if s.sessCache.fresh(jti, time.Now()) {
+	if isFresh(&s.sessCache, jti, time.Now()) {
 		t.Error("a session revoked before the touch was cached")
 	}
 }
@@ -529,14 +557,14 @@ func TestSessionCacheKeepsInUseEntries(t *testing.T) {
 	for i := range 10 {
 		id := fmt.Sprint("live", i)
 		c.touchDue(id, now)
-		c.remember(id, c.generation(), now, now.Add(time.Hour))
+		c.remember(id, c.generation(), now, now.Add(time.Hour), sessionUser{})
 	}
 	c.touchDue("new", now) // the cache is full: this prunes it
 	if n := len(c.entries); n != 11 {
 		t.Errorf("cache holds %d entries after pruning, want the 10 in use and the new one", n)
 	}
 	for i := range 10 {
-		if !c.fresh(fmt.Sprint("live", i), now) {
+		if !isFresh(&c, fmt.Sprint("live", i), now) {
 			t.Errorf("in-use entry live%d was dropped", i)
 		}
 	}
@@ -677,7 +705,8 @@ func TestChangePasswordStoreErrorIs503(t *testing.T) {
 
 // An open log stream closes once its session is signed out.
 func TestStreamLogsStopsAfterLogout(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -709,10 +738,10 @@ func TestStreamLogsStopsAfterLogout(t *testing.T) {
 	}
 }
 
-// A disabled user's token is refused: at once when the caller drops the
-// session cache after DisableUser, and within sessionRecheck when the user
-// was disabled by another process without revoking the sessions. Login then
-// answers 403.
+// A disabled user's token is refused: at once, through the session cache,
+// when the server disables the user (disableUser), and within sessionRecheck
+// when the user was disabled by another process without revoking the
+// sessions. Login then answers 403.
 func TestDisabledUserSessionRejected(t *testing.T) {
 	s, login := sessionTestServer(t)
 	artex, err := s.m.pg.GetUserByUsername(artexUsername)
@@ -736,10 +765,12 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 	if got := protectedStatus(s, tok); got != 200 {
 		t.Fatalf("before disable: status %d", got)
 	}
-	if ok, err := s.m.pg.DisableUser(artex.ID); !ok || err != nil {
-		t.Fatalf("DisableUser = %v, %v", ok, err)
+	if got := protectedStatus(s, tok); got != 200 { // now the session is cached as active
+		t.Fatalf("before disable, cached: status %d", got)
 	}
-	s.sessCache.revokedAll()
+	if ok, err := s.disableUser(artex.ID); !ok || err != nil {
+		t.Fatalf("disableUser = %v, %v", ok, err)
+	}
 	if got := protectedStatus(s, tok); got != 401 {
 		t.Errorf("after DisableUser: status %d, want 401", got)
 	}
@@ -823,25 +854,25 @@ func TestPasswordSaveErrorNotLeaked(t *testing.T) {
 	}
 }
 
-// Handlers behind requireAuth get the validated claims: approver uses them
-// instead of checking the session a second time.
-func TestRequireAuthPassesClaims(t *testing.T) {
+// Handlers behind requireAuth get the principal of the validated session:
+// approver records its username instead of checking the session a second
+// time, whatever the user is called.
+func TestRequireAuthPassesPrincipal(t *testing.T) {
 	store := newMemSessions()
+	store.user = &db.User{ID: 7, Username: "alice", DisplayName: "Alice A."}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tok := tokenFor(t, s, store.user)
 	var who string
-	var claims *sessionClaims
+	var p *Principal
 	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		claims = requestClaims(r)
+		p, _ = principalFrom(r.Context())
 		store.err = errors.New("db down") // a second check would fail now
 		who = s.approver(r)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), requestWithToken("POST", "/api/tasks/1/x", tok))
-	if claims == nil || claims.ID != tokenJTI(t, s, tok) || who != artexUsername {
-		t.Errorf("claims=%+v approver=%q, want the token's claims and %q", claims, who, artexUsername)
+	want := Principal{UserID: 7, Username: "alice", DisplayName: "Alice A.", SessionID: tokenJTI(t, s, tok)}
+	if p == nil || *p != want || who != "alice" {
+		t.Errorf("principal=%+v approver=%q, want %+v and alice", p, who, want)
 	}
 }
 
@@ -862,7 +893,8 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	store := newMemSessions()
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -890,5 +922,121 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("activity stream stayed open after logout")
+	}
+}
+
+// tokenFor returns a token for a session of user u, whom login does not sign
+// in yet (only ARTEX has a password): the row is created as login does, then
+// the token is signed for u's id.
+func tokenFor(t *testing.T, s *Server, u *db.User) string {
+	t.Helper()
+	jti, err := newSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(time.Hour)
+	if _, err := s.sessionStore().CreateSession(jti, u.ID, exp, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := signSessionJWT(s.jwtKey, s.pwdVersion.Load(), u.ID, jti, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// Disabling a user in this process ends their cached sessions at once, the
+// others' not.
+func TestSessionCacheRevokedUser(t *testing.T) {
+	var c sessionCache
+	now := time.Now()
+	gen := c.generation()
+	c.remember("a1", gen, now, now.Add(time.Hour), sessionUser{ID: 1})
+	c.remember("a2", gen, now, now.Add(time.Hour), sessionUser{ID: 1})
+	c.remember("b", gen, now, now.Add(time.Hour), sessionUser{ID: 2})
+	c.revokedUser(1)
+	if isFresh(&c, "a1", now) || isFresh(&c, "a2", now) || !isFresh(&c, "b", now) {
+		t.Error("revokedUser did not stop trusting exactly the user's entries")
+	}
+	// A check that read the row before the revocation does not put it back.
+	c.remember("a1", gen, now, now.Add(time.Hour), sessionUser{ID: 1})
+	if isFresh(&c, "a1", now) {
+		t.Error("an entry read before the revocation was remembered")
+	}
+}
+
+// The token must name the user of its session row: a token signed for
+// another user id, or one that still names the user by name, is refused even
+// though the signature, the version and the row are fine.
+func TestTokenMustNameTheSessionUser(t *testing.T) {
+	store := newMemSessions()
+	store.user = &db.User{ID: 7, Username: "alice"}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	good := tokenFor(t, s, store.user)
+	jti := tokenJTI(t, s, good)
+	exp := time.Now().Add(time.Hour)
+	otherUser, err := signSessionJWT(s.jwtKey, 0, 8, jti, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{RegisteredClaims: jwt.RegisteredClaims{
+		Issuer: jwtIssuer, Audience: jwt.ClaimStrings{jwtAudience}, Subject: "alice", ID: jti, ExpiresAt: jwt.NewNumericDate(exp),
+	}}).SignedString(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		tok  string
+		want int
+	}{"the session's user": {good, 200}, "another user id": {otherUser, 401}, "the username": {byName, 401}} {
+		if got := protectedStatus(s, c.tok); got != c.want {
+			t.Errorf("%s: status %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// A token from before session rows (no jti) is accepted only when it names
+// ARTEX and the ARTEX user exists and is enabled; the principal says so.
+func TestLegacyTokenOnlyForEnabledARTEX(t *testing.T) {
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	legacy, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.checkSession(legacy); err != nil || p == nil || p.SessionID != "" || p.UserID != 1 || p.Username != artexUsername {
+		t.Fatalf("principal of a legacy token = %+v, %v; want ARTEX and no session", p, err)
+	}
+
+	now := time.Now()
+	store.user.DisabledAt = &now
+	expireCacheEntries(s) // as if sessionRecheck had passed
+	if got := protectedStatus(s, legacy); got != 401 {
+		t.Errorf("legacy token of a disabled ARTEX: status %d, want 401", got)
+	}
+	store.user.DisabledAt = nil
+	expireCacheEntries(s)
+	if got := protectedStatus(s, legacy); got != 200 {
+		t.Errorf("legacy token after ARTEX is enabled again: status %d, want 200", got)
+	}
+
+	iat := legacyIssuedBefore.Add(-time.Minute)
+	for _, sub := range []string{"alice", "1", "artex"} {
+		tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{RegisteredClaims: jwt.RegisteredClaims{
+			Issuer: jwtIssuer, Audience: jwt.ClaimStrings{jwtAudience}, Subject: sub,
+			IssuedAt: jwt.NewNumericDate(iat), ExpiresAt: jwt.NewNumericDate(iat.Add(jwtTTL)),
+		}}).SignedString(s.jwtKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := protectedStatus(s, tok); got != 401 {
+			t.Errorf("legacy token naming %q: status %d, want 401", sub, got)
+		}
+	}
+	// No ARTEX user at all.
+	store.user = &db.User{ID: 2, Username: "alice"}
+	expireCacheEntries(s)
+	if got := protectedStatus(s, legacy); got != 401 {
+		t.Errorf("legacy token without an ARTEX user: status %d, want 401", got)
 	}
 }

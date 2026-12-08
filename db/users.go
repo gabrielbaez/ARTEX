@@ -270,8 +270,10 @@ type UserSession struct {
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 	UserAgent  string     `json:"user_agent"`
 	ClientIP   string     `json:"client_ip"`
-	// UserDisabled is set when the session's user is disabled (GetSession).
-	UserDisabled bool `json:"user_disabled,omitempty"`
+	// Set by GetSession from the session's user.
+	Username     string `json:"username,omitempty"`
+	DisplayName  string `json:"display_name,omitempty"`
+	UserDisabled bool   `json:"user_disabled,omitempty"`
 }
 
 // Active reports whether the session is neither revoked nor expired at now,
@@ -303,17 +305,19 @@ RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.
 	return &s, nil
 }
 
-// GetSession returns the session, revoked or expired ones and those of a
-// disabled user included (check Active), or nil when there is none. Callers
+// GetSession returns the session with its user's name and disabled state,
+// revoked or expired ones and those of a disabled user included (check
+// Active), or nil when there is none. Callers
 // must treat nil as an invalid session: a token whose row is gone is not
 // valid.
 func (d *DB) GetSession(id string) (*UserSession, error) {
 	var s UserSession
 	err := d.QueryRow(`SELECT s.id, s.user_id, s.created_at, s.expires_at, s.last_seen_at, s.revoked_at,
-	s.user_agent, s.client_ip, u.disabled_at IS NOT NULL
+	s.user_agent, s.client_ip, u.username, u.display_name, u.disabled_at IS NOT NULL
 FROM user_sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id=$1`, id).Scan(
-		&s.ID, &s.UserID, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt, &s.RevokedAt, &s.UserAgent, &s.ClientIP, &s.UserDisabled)
+		&s.ID, &s.UserID, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt, &s.RevokedAt, &s.UserAgent, &s.ClientIP,
+		&s.Username, &s.DisplayName, &s.UserDisabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

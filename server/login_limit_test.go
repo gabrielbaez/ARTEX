@@ -306,7 +306,7 @@ func TestEvictOldestDropsSoonestBlockWhenAllBlocked(t *testing.T) {
 
 func TestHealthHidesVersionWithoutToken(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{jwtKey: key}
+	s := &Server{jwtKey: key, sessions: newMemSessions()}
 
 	w := httptest.NewRecorder()
 	s.health(w, httptest.NewRequest("GET", "/api/health", nil))
