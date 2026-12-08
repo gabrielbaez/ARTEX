@@ -118,7 +118,10 @@ func TestAuditSanitisesAndCaps(t *testing.T) {
 	typed := "ad‮min\x00\n" + strings.Repeat("x", 200)
 	auditMustAppend(t, d, AuditEvent{Event: "auth.login", Outcome: AuditFailure, SubjectUsername: typed,
 		ClientIP: "198.51.100.1\r\nX-Evil: 1", Reason: "bad_credentials"})
-	big := map[string]any{"blob": strings.Repeat("y", AuditDetailMax)}
+	big := map[string]any{} // text values are cut to 256 characters, so it takes many of them
+	for i := range 40 {
+		big[fmt.Sprintf("k%d", i)] = strings.Repeat("y", 256)
+	}
 	auditMustAppend(t, d, AuditEvent{Event: "big", Outcome: AuditSuccess, Detail: big})
 	auditMustAppend(t, d, AuditEvent{Event: "nodetail", Outcome: AuditSuccess})
 
@@ -152,6 +155,34 @@ func TestAuditSanitisesAndCaps(t *testing.T) {
 	var n int
 	if err := d.QueryRow(`SELECT count(*) FROM identity_audit_log`).Scan(&n); err != nil || n != 3 {
 		t.Errorf("%d rows after two refused events, want 3 (%v)", n, err)
+	}
+}
+
+// The text in the detail is cleaned as one plain line and cut, as the
+// usernames are: an IdP supplies it (a name, an email), so it is not trusted.
+// Values that are not text are stored as given.
+func TestAuditCleansDetailText(t *testing.T) {
+	_, d := openScratch(t, "audit_detail")
+	auditMustAppend(t, d, AuditEvent{Event: "detail", Outcome: AuditSuccess, Detail: map[string]any{
+		"idp_name":  "Eve\r\n\x1b[31mred‮",
+		"idp_email": strings.Repeat("e", 300),
+		"bad\nkey":  "v",
+		"count":     float64(3),
+		"ok":        true,
+	}})
+	got, err := d.ListAudit(0, 1, "detail")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ListAudit = %d, %v", len(got), err)
+	}
+	dt := got[0].Detail
+	if dt["idp_name"] != "Eve[31mred" {
+		t.Errorf("idp_name = %q, want the control characters removed", dt["idp_name"])
+	}
+	if email, _ := dt["idp_email"].(string); len([]rune(email)) != 256 {
+		t.Errorf("idp_email has %d characters, want 256", len([]rune(email)))
+	}
+	if dt["badkey"] != "v" || dt["count"] != float64(3) || dt["ok"] != true || len(dt) != 5 {
+		t.Errorf("detail = %v, want the key cleaned and other values as given", dt)
 	}
 }
 
