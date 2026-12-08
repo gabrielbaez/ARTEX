@@ -29,10 +29,11 @@ type RecoveryResult struct {
 //     activated, and a test sign-in under way ends stale;
 //   - revokes every session and increments the password version under
 //     versionKey (the tokens without a session row);
-//   - makes sure the break-glass account (the one flagged is_break_glass, else
-//     the one named ARTEX; created when neither exists) is enabled, holds the
-//     global local admin, operator and approver roles and has passwordHash
-//     (mirrored to the setting mirrorKey as for any password change);
+//   - makes sure the account named ARTEX (the reserved name, as sign-in and the
+//     setup status look it up; created when missing) is enabled, flagged
+//     break-glass, holds the global local admin, operator and approver roles
+//     and has passwordHash (mirrored to the setting mirrorKey as for any
+//     password change). An account renamed away from ARTEX is left alone;
 //   - appends identity.recovered, with no actor user and the actor name
 //     RecoveryActor.
 //
@@ -65,7 +66,7 @@ func (d *DB) RecoverIdentity(passwordHash, versionKey, mirrorKey string) (*Recov
 		if _, err := tx.Exec(`DELETE FROM identity_providers WHERE state='` + ProviderDraft + `'`); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`UPDATE identity_providers SET state='` + ProviderDraft + `', revision=revision+1,
+		if _, err := tx.Exec(`UPDATE identity_providers SET state='` + ProviderDraft + `', revision=nextval('` + RevisionSeq + `'),
 tested_revision=NULL, tested_by_user_id=NULL, updated_at=now() WHERE state='` + ProviderActive + `'`); err != nil {
 			return nil, err
 		}
@@ -83,17 +84,14 @@ tested_revision=NULL, tested_by_user_id=NULL, updated_at=now() WHERE state='` + 
 
 	var userID int64
 	var source string
-	err = tx.QueryRow(`SELECT id, source FROM users WHERE is_break_glass ORDER BY id LIMIT 1 FOR UPDATE`).Scan(&userID, &source)
-	if errors.Is(err, sql.ErrNoRows) { // none flagged: the reserved name
-		err = tx.QueryRow(`SELECT id, source FROM users WHERE lower(username)=lower($1) FOR UPDATE`, reservedUsername).Scan(&userID, &source)
-	}
+	err = tx.QueryRow(`SELECT id, source FROM users WHERE lower(username)=lower($1) FOR UPDATE`, reservedUsername).Scan(&userID, &source)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		res.CreatedUser = true
 		err = tx.QueryRow(`INSERT INTO users (username, display_name, source, is_break_glass)
 VALUES ($1, $1, 'local', TRUE) RETURNING id`, reservedUsername).Scan(&userID)
 	case err == nil && source != UserSourceLocal:
-		return nil, fmt.Errorf("the break-glass account is not a local account (source %q); fix or rename it in the database first", source)
+		return nil, fmt.Errorf("the %s account is not a local account (source %q); fix or rename it in the database first", reservedUsername, source)
 	}
 	if err != nil {
 		return nil, err

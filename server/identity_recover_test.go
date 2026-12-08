@@ -204,3 +204,49 @@ func TestRecoverIdentityEndsLegacyTokensWithoutRestart(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// A recovery run by another process bumps the password version. The live
+// server has not read it yet, but a login on it signs the token with the
+// version as it is then, so the first request with that token is accepted
+// rather than refused as one of the sessions the recovery ended.
+func TestLoginRightAfterRecoveryOnALiveServer(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	keepSettings(t, e.pg, authPwdVersionKey, authPassKey)
+	e.s.authVersionKey = authPwdVersionKey // the key the recovery bumps, not the test's own
+	e.s.loadPasswordVersion()
+	var out bytes.Buffer
+	if err := RecoverIdentity(e.pg, &out); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do("POST", "/api/auth/login", `{"username":"ARTEX","password":"`+passwordIn(t, out.String())+`"}`, "", nil)
+	wantStatus(t, w, 200)
+	tok := tokenOf(t, w)
+	e.s.pwdChecked.Store(0) // the recheck window is over: the next request reads the version
+	if got := protectedStatus(e.s, tok); got != 200 {
+		t.Errorf("the token of a login right after the recovery = %d, want 200", got)
+	}
+}
+
+// The setup status looks for the account named ARTEX: with the break-glass
+// account renamed, recovery creates ARTEX and the status turns initialised.
+func TestRecoverIdentityWithARenamedAccountInitialisesTheStatus(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	keepSettings(t, e.pg, authPwdVersionKey, authPassKey)
+	e.exec(`UPDATE users SET username='root-admin' WHERE lower(username)='artex'`)
+	t.Cleanup(func() {
+		e.exec(`DELETE FROM users WHERE lower(username)='artex'`)
+		e.exec(`UPDATE users SET username='ARTEX' WHERE username='root-admin'`)
+	})
+	initialised := func() bool {
+		return strings.Contains(e.do("GET", "/api/auth/status", "", "", nil).Body.String(), `"initialized":true`)
+	}
+	if initialised() {
+		t.Fatal("the status is initialised without an account named ARTEX")
+	}
+	if err := RecoverIdentity(e.pg, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !initialised() {
+		t.Error("the status is not initialised after the recovery created ARTEX")
+	}
+}

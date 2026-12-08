@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -131,7 +132,7 @@ func TestRecoverIdentity(t *testing.T) {
 		e.Detail["was_active"] != true || e.Detail["issuer"] != f.issuer || e.Detail["created_user"] != false {
 		t.Errorf("audit event = %+v", e)
 	}
-	if strings.Contains(strings.ToLower(e.ActorUsername+e.Reason+strings.Join(mapKeys(e.Detail), ",")), "secret") ||
+	if strings.Contains(strings.ToLower(e.ActorUsername+e.Reason+strings.Join(slices.Sorted(maps.Keys(e.Detail)), ",")), "secret") ||
 		strings.Contains(strings.Join(mapValues(e.Detail), ","), recoverHash) {
 		t.Errorf("audit event holds a secret: %+v", e)
 	}
@@ -263,25 +264,31 @@ func TestRecoverIdentityIsAtomic(t *testing.T) {
 	})
 }
 
-// The account recovered is the one flagged is_break_glass, wherever it is
-// named; only with none flagged does the name ARTEX (any case) pick it.
+// The account recovered is the one named ARTEX (any case), the name sign-in and
+// the setup status look up. An account renamed away from it is left alone, and
+// ARTEX is created next to it.
 func TestRecoverIdentityFindsTheBreakGlassAccount(t *testing.T) {
 	f := recoverySetup(t, "recover_find")
 	adminExec(t, f.d, `UPDATE users SET username='root-admin' WHERE id=$1`, f.artex.ID)
+	before, err := f.d.GetUserByUsername("root-admin")
+	if err != nil || before == nil {
+		t.Fatal(before, err)
+	}
 	res, err := f.d.RecoverIdentity(recoverHash, "test.password_version", "")
-	if err != nil || res.CreatedUser {
-		t.Fatalf("recovery with a renamed break-glass account = %+v, %v; want it used, none created", res, err)
+	if err != nil || !res.CreatedUser {
+		t.Fatalf("recovery with a renamed account = %+v, %v; want ARTEX created", res, err)
 	}
-	if u, err := f.d.GetUserByUsername("root-admin"); err != nil || u == nil || u.ID != f.artex.ID || u.PasswordHash != recoverHash || u.DisabledAt != nil {
-		t.Errorf("renamed account = %+v, %v; want the new hash and enabled", u, err)
+	if u, err := f.d.GetUserByUsername("ARTEX"); err != nil || u == nil || u.ID == f.artex.ID || !u.IsBreakGlass || u.PasswordHash != recoverHash || u.DisabledAt != nil {
+		t.Errorf("ARTEX = %+v, %v; want a new enabled account with the new hash", u, err)
 	}
-	if u, _ := f.d.GetUserByUsername("ARTEX"); u != nil {
-		t.Errorf("an ARTEX account was created next to the renamed one: %+v", u)
+	if u, err := f.d.GetUserByUsername("root-admin"); err != nil || u == nil || u.PasswordHash != before.PasswordHash || (u.DisabledAt == nil) != (before.DisabledAt == nil) {
+		t.Errorf("the renamed account = %+v, %v; want it as it was", u, err)
 	}
 
+	adminExec(t, f.d, `DELETE FROM users WHERE username='ARTEX'`)
 	adminExec(t, f.d, `UPDATE users SET username='Artex', is_break_glass=FALSE WHERE id=$1`, f.artex.ID)
 	if res, err := f.d.RecoverIdentity(recoverHash, "test.password_version", ""); err != nil || res.CreatedUser {
-		t.Fatalf("recovery with none flagged = %+v, %v; want the account named Artex used", res, err)
+		t.Fatalf("recovery with the name in another case = %+v, %v; want that account used", res, err)
 	}
 	if u, err := f.d.GetUserByUsername("Artex"); err != nil || u == nil || !u.IsBreakGlass {
 		t.Errorf("account named Artex = %+v, %v; want it flagged again", u, err)
