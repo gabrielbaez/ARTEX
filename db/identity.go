@@ -16,8 +16,8 @@ import (
 )
 
 // Identity providers and role bindings (migration 9001_identity.sql). A
-// provider's configuration is read here for the OIDC sign-in; nothing in this
-// package writes one, an active row is placed by an operator or a test.
+// provider's configuration is read here for the OIDC sign-in; the draft, its
+// test and its activation are in identity_admin.go.
 
 // The fixed roles a role binding can carry: the only values the
 // role_bindings.role CHECK allows. RoleOrder lists them from the most to the

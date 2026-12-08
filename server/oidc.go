@@ -68,6 +68,10 @@ const (
 	oidcMinIdle = 5 * time.Minute
 
 	oidcPurposeLogin = "login"
+	// oidcPurposeTest is a test sign-in of the draft provider by an admin: it
+	// proves a provider works and who may sign in, and creates nothing
+	// (oidcTestCallback).
+	oidcPurposeTest = "test"
 )
 
 // The codes of /login/#sso_error=<code>, the only thing a failure tells the
@@ -94,6 +98,7 @@ type oidcTx struct {
 	providerID string
 	revision   int64 // of the provider when it started; a change ends the attempt
 	purpose    string
+	userID     int64  // the admin who started a test sign-in (oidcPurposeTest); 0 for a login
 	cookie     string // name of the binding cookie this attempt set
 	ip         string // client address that started it, for the per-address cap
 	created    time.Time
@@ -188,6 +193,25 @@ func (o *oidcState) takeTx(state string, now time.Time) (*oidcTx, bool) {
 	}
 	delete(o.txs, k)
 	return tx, now.Sub(tx.created) < oidcTxTTL
+}
+
+// dropCached forgets the discovered active provider, after the active provider
+// was replaced.
+func (o *oidcState) dropCached() {
+	o.buildMu.Lock()
+	defer o.buildMu.Unlock()
+	o.cached = nil
+}
+
+// peekPurpose returns the purpose of the live transaction for state, "" when
+// there is none, without taking it.
+func (o *oidcState) peekPurpose(state string, now time.Time) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if tx, ok := o.txs[sha256.Sum256([]byte(state))]; ok && now.Sub(tx.created) < oidcTxTTL {
+		return tx.purpose
+	}
+	return ""
 }
 
 // putHandoff stores h under code, and reports false when the map is full of
@@ -339,6 +363,10 @@ func httpsURL(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != ""
 }
 
+// errOIDCEndpoint: the discovery document lacks an endpoint or names one that
+// is not https.
+var errOIDCEndpoint = errors.New("the discovery document names an endpoint that is missing or not https")
+
 // oidcDiscover reads the provider's discovery document and builds its ID token
 // verifier (issuer, audience = the client id, signature, expiry). The issuer
 // and every endpoint the document names must be https.
@@ -365,7 +393,7 @@ func (s *Server) oidcDiscover(ctx context.Context, p *db.IdentityProvider) (*oid
 		return nil, nil, nil, err
 	}
 	if ep := provider.Endpoint(); !httpsURL(ep.AuthURL) || !httpsURL(ep.TokenURL) || !httpsURL(meta.JWKSURI) {
-		return nil, nil, nil, errors.New("the discovery document names an endpoint that is not https")
+		return nil, nil, nil, errOIDCEndpoint
 	}
 	return provider, provider.Verifier(&oidc.Config{ClientID: p.ClientID}), client, nil
 }
@@ -489,6 +517,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcDeny(w, ssoErrUnavailable, "no data source")
 		return
 	}
+	// A test sign-in of the draft provider has its own handler: it does not
+	// need an active provider, and never signs anyone in.
+	if s.oidc.peekPurpose(r.URL.Query().Get("state"), time.Now()) == oidcPurposeTest {
+		s.oidcTestCallback(w, r)
+		return
+	}
 	p, err := s.m.pg.GetActiveProvider()
 	if err != nil {
 		logSessionStoreError("identity provider lookup", err)
@@ -543,12 +577,21 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pg := s.m.pg
+	// Everything below that writes happens under the provider this callback
+	// began with (pin), in one transaction: a provider replaced meanwhile
+	// leaves no user, role or session behind.
+	pin := db.ProviderPin{ID: p.ID, Revision: p.Revision}
 	roles, ok := oidcRoles(p, claims)
 	if !ok || len(roles) == 0 {
 		// A user the groups no longer allow loses the roles an earlier
 		// sign-in gave, and the sessions that rest on them, so nothing already
 		// open keeps working.
-		if id, err := pg.DropOIDCRoles(idt.Issuer, idt.Subject); err != nil {
+		id, err := pg.DenyOIDCSignIn(pin, idt.Issuer, idt.Subject)
+		if errors.Is(err, db.ErrProviderChanged) {
+			s.oidcFail(w, cookie, ssoErrUnavailable, "the provider changed during the sign-in")
+			return
+		}
+		if err != nil {
 			logSessionStoreError("dropping the roles of a denied sign-in", err)
 		} else if id != 0 {
 			subject = id
@@ -557,14 +600,33 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrGroups, "the groups claim grants no role")
 		return
 	}
-	user, err := pg.ProvisionOIDCUser(idt.Issuer, idt.Subject, db.OIDCClaims{
+	version, ok := s.sessionVersion()
+	if !ok {
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the password version could not be read")
+		return
+	}
+	seed, err := s.newSessionSeed(r, pg, time.Duration(p.SessionTTLSeconds)*time.Second)
+	if err != nil {
+		logSessionStoreError("creating a single sign-on session", err)
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the session could not be created")
+		return
+	}
+	user, err := pg.SignInOIDC(pin, idt.Issuer, idt.Subject, db.OIDCClaims{
 		PreferredUsername: claimString(claims, "preferred_username"),
 		Email:             claimString(claims, "email"),
 		Name:              claimString(claims, "name"),
-	}, roles)
+	}, roles, seed)
+	if errors.Is(err, db.ErrProviderChanged) {
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the provider changed during the sign-in")
+		return
+	}
+	if errors.Is(err, db.ErrUserDisabled) { // disabled since it was read
+		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
+		return
+	}
 	if err != nil {
-		logSessionStoreError("provisioning a single sign-on user", err)
-		s.oidcFail(w, cookie, ssoErrUnavailable, "the user could not be provisioned")
+		logSessionStoreError("signing a single sign-on user in", err)
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the user could not be signed in")
 		return
 	}
 	// The sign-in replaced the user's provider roles: the sessions the user
@@ -575,17 +637,8 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
 		return
 	}
-	version, ok := s.sessionVersion()
-	if !ok {
-		s.oidcFail(w, cookie, ssoErrUnavailable, "the password version could not be read")
-		return
-	}
 	idle := max(time.Duration(p.IdleTTLSeconds)*time.Second, oidcMinIdle)
-	session, err := s.issueSession(r, version, user, time.Duration(p.SessionTTLSeconds)*time.Second, idle)
-	if errors.Is(err, errAccountDisabled) {
-		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
-		return
-	}
+	session, err := s.signNewSession(pg, version, user.ID, seed, idle)
 	if err != nil {
 		logSessionStoreError("creating a single sign-on session", err)
 		s.oidcFail(w, cookie, ssoErrUnavailable, "the session could not be created")
