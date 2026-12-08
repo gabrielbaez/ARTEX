@@ -480,6 +480,11 @@ func claimString(claims map[string]json.RawMessage, name string) string {
 // See the file comment. The attempt is taken from the store first, so a state
 // works once whatever else is wrong with the request.
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	// Every outcome of this handler is a redirect to the login page; the audit
+	// event is written from it when the handler is done (auditOIDCCallback).
+	var subject int64 // the user the sign-in is about, once known
+	var counted bool  // the attempt was counted by the login limiter, which bounds what follows
+	defer func() { s.auditOIDCCallback(r, w.Header().Get("Location"), subject, counted) }()
 	if s.m.pg == nil {
 		s.oidcDeny(w, ssoErrUnavailable, "no data source")
 		return
@@ -496,14 +501,18 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		setRetryAfter(w, wait)
 		s.oidcDeny(w, ssoErrRateLimited, "rate limited")
 		return
 	}
+	counted = true
 	q := r.URL.Query()
 	now := time.Now()
 	tx, ok := s.oidc.takeTx(q.Get("state"), now)
 	if !ok {
+		// The limiter counted this, but no attempt of ours is behind it: the
+		// audit row is throttled like any other that a client can repeat.
+		counted = false
 		s.oidcDeny(w, ssoErrState, "unknown, expired or replayed state")
 		return
 	}
@@ -528,46 +537,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrProvider, "the provider could not be discovered")
 		return
 	}
-	ctx, cancel := context.WithTimeout(oidc.ClientContext(r.Context(), pc.client), oidcHTTPTimeout)
-	defer cancel()
-	conf, ok := oidcOAuth(p, pc)
-	if !ok {
-		s.oidcFail(w, cookie, ssoErrProvider, "the provider's scopes do not include openid")
-		return
-	}
-	tok, err := conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(tx.verifier))
-	if err != nil {
-		s.oidcFail(w, cookie, ssoErrProvider, "the code exchange failed")
-		return
-	}
-	rawID, _ := tok.Extra("id_token").(string)
-	if rawID == "" {
-		s.oidcFail(w, cookie, ssoErrToken, "the token response has no ID token")
-		return
-	}
-	idt, err := pc.verifier.Verify(ctx, rawID)
-	if err != nil {
-		var expired *oidc.TokenExpiredError
-		if errors.As(err, &expired) {
-			s.oidcFail(w, cookie, ssoErrToken, "the ID token has expired")
-		} else {
-			s.oidcFail(w, cookie, ssoErrToken, "the ID token did not verify")
-		}
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(tx.nonce)) != 1 || idt.Subject == "" {
-		s.oidcFail(w, cookie, ssoErrToken, "the ID token does not match the sign-in")
-		return
-	}
-	var claims map[string]json.RawMessage
-	if err := idt.Claims(&claims); err != nil {
-		s.oidcFail(w, cookie, ssoErrToken, "the ID token claims could not be read")
-		return
-	}
-	// With several audiences the token must say which party it was issued to
-	// (OpenID Connect Core 3.1.3.7), and that is this client.
-	if len(idt.Audience) > 1 && claimString(claims, "azp") != p.ClientID {
-		s.oidcFail(w, cookie, ssoErrToken, "the ID token has several audiences and is not authorized for this client")
+	idt, claims, failCode, reason := s.oidcRedeem(r, p, pc, tx, q.Get("code"))
+	if failCode != "" {
+		s.oidcFail(w, cookie, failCode, reason)
 		return
 	}
 	pg := s.m.pg
@@ -579,6 +551,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		if id, err := pg.DropOIDCRoles(idt.Issuer, idt.Subject); err != nil {
 			logSessionStoreError("dropping the roles of a denied sign-in", err)
 		} else if id != 0 {
+			subject = id
 			s.sessCache.revokedUser(id)
 		}
 		s.oidcFail(w, cookie, ssoErrGroups, "the groups claim grants no role")
@@ -596,6 +569,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// The sign-in replaced the user's provider roles: the sessions the user
 	// already has see them now, not after sessionRecheck.
+	subject = user.ID
 	s.sessCache.revokedUser(user.ID)
 	if user.DisabledAt != nil {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
@@ -629,6 +603,50 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	redirectTo(w, oidcLoginPage+"#handoff="+code)
 }
 
+// oidcRedeem exchanges the authorization code of a callback for the ID token
+// of the sign-in tx, with provider p (discovered as pc), and checks the token:
+// signature, issuer, audience, expiry, the nonce of tx and, with several
+// audiences, the authorized party. It returns the token and its claims. A
+// failure is the ssoErr code the browser is told and a fixed reason for the
+// log, and the code is empty on success. A test sign-in uses it too
+// (oidcTestCallback), so both check a token the same way.
+func (s *Server) oidcRedeem(r *http.Request, p *db.IdentityProvider, pc *oidcProvider, tx *oidcTx, code string) (idt *oidc.IDToken, claims map[string]json.RawMessage, failCode, reason string) {
+	ctx, cancel := context.WithTimeout(oidc.ClientContext(r.Context(), pc.client), oidcHTTPTimeout)
+	defer cancel()
+	conf, ok := oidcOAuth(p, pc)
+	if !ok {
+		return nil, nil, ssoErrProvider, "the provider's scopes do not include openid"
+	}
+	tok, err := conf.Exchange(ctx, code, oauth2.VerifierOption(tx.verifier))
+	if err != nil {
+		return nil, nil, ssoErrProvider, "the code exchange failed"
+	}
+	rawID, _ := tok.Extra("id_token").(string)
+	if rawID == "" {
+		return nil, nil, ssoErrToken, "the token response has no ID token"
+	}
+	idt, err = pc.verifier.Verify(ctx, rawID)
+	if err != nil {
+		var expired *oidc.TokenExpiredError
+		if errors.As(err, &expired) {
+			return nil, nil, ssoErrToken, "the ID token has expired"
+		}
+		return nil, nil, ssoErrToken, "the ID token did not verify"
+	}
+	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(tx.nonce)) != 1 || idt.Subject == "" {
+		return nil, nil, ssoErrToken, "the ID token does not match the sign-in"
+	}
+	if err := idt.Claims(&claims); err != nil {
+		return nil, nil, ssoErrToken, "the ID token claims could not be read"
+	}
+	// With several audiences the token must say which party it was issued to
+	// (OpenID Connect Core 3.1.3.7), and that is this client.
+	if len(idt.Audience) > 1 && claimString(claims, "azp") != p.ClientID {
+		return nil, nil, ssoErrToken, "the ID token has several audiences and is not authorized for this client"
+	}
+	return idt, claims, "", ""
+}
+
 func bindingHash(value string) []byte {
 	h := sha256.Sum256([]byte(value))
 	return h[:]
@@ -655,8 +673,7 @@ func (s *Server) oidcExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		secs := setRetryAfter(w, wait)
 		writeErr(w, 429, "Too many sign-in attempts, try again in "+strconv.Itoa(secs)+" seconds")
 		return
 	}

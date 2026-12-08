@@ -35,6 +35,9 @@ var (
 	// ErrLastBreakGlass: the last enabled break-glass account cannot be
 	// disabled, or no one could sign in when SSO is down.
 	ErrLastBreakGlass = errors.New("the last enabled break-glass user cannot be disabled")
+	// ErrLastAdmin: the last enabled user who holds the global admin role
+	// cannot be disabled, or no one could administer ARTEX.
+	ErrLastAdmin = errors.New("the last enabled admin cannot be disabled")
 )
 
 // Limits the users and user_sessions CHECK constraints enforce; the store
@@ -235,37 +238,51 @@ WHERE s.key=$1 AND s.value <> '' AND lower(u.username)=lower($2) AND u.password_
 // DisableUser marks the user disabled and revokes all of its sessions in the
 // same transaction, so a disabled user keeps no working session. Disabling a
 // disabled user keeps the first disabled_at. ok is false when the user does
-// not exist. The last enabled break-glass user is not disabled
-// (ErrLastBreakGlass). A server that caches session checks must drop its
-// cache after calling this.
+// not exist. The last enabled break-glass user (ErrLastBreakGlass) and the last
+// enabled user with the global admin role (ErrLastAdmin) are not disabled. A
+// server that caches session checks must drop its cache after calling this.
 func (d *DB) DisableUser(id int64) (ok bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	// Lock every enabled break-glass row, so two concurrent calls cannot each
-	// disable one of the last two: the second one waits and then no longer
-	// sees the row the first one disabled.
-	rows, err := tx.Query(`SELECT id FROM users WHERE is_break_glass AND disabled_at IS NULL ORDER BY id FOR UPDATE`)
+	// Lock every enabled break-glass and admin row, in id order, so two
+	// concurrent calls cannot each disable one of the last two (two admins
+	// disabling each other): the second one waits and then no longer sees the
+	// row the first one disabled.
+	rows, err := tx.Query(`SELECT u.id, u.is_break_glass,
+  EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=u.id AND b.role=$1 AND b.company_id IS NULL)
+FROM users u WHERE u.disabled_at IS NULL
+  AND (u.is_break_glass OR EXISTS (SELECT 1 FROM role_bindings b WHERE b.user_id=u.id AND b.role=$1 AND b.company_id IS NULL))
+ORDER BY u.id FOR UPDATE OF u`, RoleAdmin)
 	if err != nil {
 		return false, err
 	}
-	var enabledBreakGlass []int64
+	var glass, admins []int64
 	for rows.Next() {
-		var bid int64
-		if err := rows.Scan(&bid); err != nil {
+		var uid int64
+		var isGlass, isAdmin bool
+		if err := rows.Scan(&uid, &isGlass, &isAdmin); err != nil {
 			rows.Close()
 			return false, err
 		}
-		enabledBreakGlass = append(enabledBreakGlass, bid)
+		if isGlass {
+			glass = append(glass, uid)
+		}
+		if isAdmin {
+			admins = append(admins, uid)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
-	if len(enabledBreakGlass) == 1 && enabledBreakGlass[0] == id {
+	if len(glass) == 1 && glass[0] == id {
 		return false, ErrLastBreakGlass
+	}
+	if len(admins) == 1 && admins[0] == id {
+		return false, ErrLastAdmin
 	}
 	res, err := tx.Exec(`UPDATE users SET disabled_at=COALESCE(disabled_at, now()), updated_at=now() WHERE id=$1`, id)
 	if err != nil {
@@ -278,6 +295,66 @@ func (d *DB) DisableUser(id int64) (ok bool, err error) {
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// EnableUser clears disabled_at. ok is false when the user does not exist.
+// The sessions DisableUser revoked stay revoked: the user signs in again.
+func (d *DB) EnableUser(id int64) (ok bool, err error) {
+	res, err := d.Exec(`UPDATE users SET disabled_at=NULL, updated_at=now() WHERE id=$1`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// AdminUser is one row of the users admin list: who the user is, the global
+// roles it holds, and its live sessions.
+type AdminUser struct {
+	ID          int64      `json:"id"`
+	Username    string     `json:"username"`
+	DisplayName string     `json:"display_name"`
+	Email       *string    `json:"email"`
+	Source      string     `json:"source"` // "oidc" when linked to an identity at a provider, else "local"
+	Roles       []string   `json:"roles"`  // global roles, the most privileged first; never null
+	Disabled    bool       `json:"disabled"`
+	BreakGlass  bool       `json:"is_break_glass"`
+	LastLoginAt *time.Time `json:"last_login_at"`
+	// ActiveSessions counts the sessions that are not revoked and have not expired.
+	ActiveSessions int `json:"active_sessions"`
+}
+
+// ListUsersAdmin returns every user, disabled ones included, by username, in
+// one query.
+func (d *DB) ListUsersAdmin() ([]AdminUser, error) {
+	rows, err := d.Query(`SELECT u.id, u.username, u.display_name, u.email,
+  EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id), ` + globalRolesSQL + `,
+  u.disabled_at IS NOT NULL, u.is_break_glass, u.last_login_at,
+  (SELECT count(*) FROM user_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now())
+FROM users u ORDER BY lower(u.username), u.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AdminUser{}
+	for rows.Next() {
+		var u AdminUser
+		var linked bool
+		var roles string
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &linked, &roles, &u.Disabled, &u.BreakGlass,
+			&u.LastLoginAt, &u.ActiveSessions); err != nil {
+			return nil, err
+		}
+		u.Source = UserSourceLocal
+		if linked {
+			u.Source = UserSourceOIDC
+		}
+		if u.Roles = splitRoles(roles); u.Roles == nil {
+			u.Roles = []string{}
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 // LinkIdentity links the account subject at identity provider providerID to
@@ -327,17 +404,28 @@ func (s *UserSession) Active(now time.Time) bool {
 	return s.RevokedAt == nil && !s.UserDisabled && now.Before(s.ExpiresAt)
 }
 
+// SessionSeed is the session row of a sign-in, made by the caller.
+type SessionSeed struct {
+	ID                  string
+	ExpiresAt           time.Time
+	UserAgent, ClientIP string
+}
+
 // CreateSession records a new session for an existing, enabled user
 // (ErrUserDisabled otherwise). The caller generates id (the token's jti)
 // from a cryptographic random source. userAgent is cut to
 // SessionUserAgentMax and clientIP to SessionClientIPMax bytes.
 func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
+	return createSession(d.DB, id, userID, expiresAt, userAgent, clientIP)
+}
+
+func createSession(q rowQuerier, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
 	if id == "" {
 		return nil, ErrSessionIDNeeded
 	}
 	s := UserSession{ID: id, UserID: userID, ExpiresAt: expiresAt,
 		UserAgent: cutUTF8(userAgent, SessionUserAgentMax), ClientIP: cutUTF8(clientIP, SessionClientIPMax)}
-	err := d.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
+	err := q.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
 SELECT $1, id, $3, $4, $5 FROM users WHERE id=$2 AND disabled_at IS NULL
 RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.UserAgent, s.ClientIP).Scan(
 		&s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt)

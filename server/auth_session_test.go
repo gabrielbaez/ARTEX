@@ -834,6 +834,10 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 	if _, err := s.m.pg.Exec(`UPDATE users SET is_break_glass=TRUE WHERE id=$1`, spare.ID); err != nil {
 		t.Fatal(err)
 	}
+	// ...and a global admin binding, so ARTEX is not the last enabled admin.
+	if _, err := s.m.pg.Exec(`INSERT INTO role_bindings (user_id, role, source) VALUES ($1, 'admin', 'local')`, spare.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	tok := login()
 	if got := protectedStatus(s, tok); got != 200 {
