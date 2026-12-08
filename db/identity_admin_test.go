@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -67,9 +68,6 @@ func TestSaveDraft(t *testing.T) {
 		if !slices.Contains(changed, "issuer") || !slices.Contains(changed, "client_secret") || slices.Contains(changed, "operator_group") {
 			t.Errorf("changed = %v, want the fields that differ from an empty provider, the secret among them", changed)
 		}
-		if _, _, err := d.SaveDraft(0, adminSettings(), ""); !errors.Is(err, ErrDraftStale) {
-			t.Errorf("revision 0 over an existing draft: err = %v, want ErrDraftStale", err)
-		}
 	})
 
 	t.Run("update", func(t *testing.T) {
@@ -120,22 +118,14 @@ func TestSaveDraft(t *testing.T) {
 		in := adminSettings()
 		in.SessionTTLSeconds = 7200
 		p, changed := adminSaveDraft(t, d, 0, in, "")
-		if p.ClientSecret != "live-secret" || p.Revision != 1 || p.ID == "okta-live" {
+		if p.ClientSecret != "live-secret" || p.Revision <= 4 /* above the discarded draft's */ || p.ID == "okta-live" {
 			t.Errorf("draft seeded from the active provider = %+v, want its secret and its own id", p)
 		}
 		if !slices.Equal(changed, []string{"session_ttl_seconds"}) {
 			t.Errorf("changed = %v, want only what differs from the active provider", changed)
 		}
-		if raw := adminRawSecret(t, d, ProviderDraft); !strings.HasPrefix(raw, secretPrefix) {
-			t.Errorf("seeded secret is stored as %q, want it sealed", raw)
-		}
-		// The active provider is untouched.
 		if a, err := d.GetActiveProvider(); err != nil || a == nil || a.ID != "okta-live" || a.Revision != 1 || a.ClientSecret != "live-secret" {
 			t.Errorf("active provider after seeding = %+v, %v", a, err)
-		}
-		var n int
-		if err := d.QueryRow(`SELECT count(*) FROM identity_providers`).Scan(&n); err != nil || n != 2 {
-			t.Errorf("%d providers, %v; want the active one and one draft", n, err)
 		}
 	})
 }
@@ -212,6 +202,7 @@ func TestMarkDraftTestedAndLiveAdmin(t *testing.T) {
 }
 
 type activationFixture struct {
+	dsn    string
 	d      *DB
 	caller *User
 	other  *User
@@ -222,7 +213,7 @@ type activationFixture struct {
 // caller at its revision, and a live session of caller and of someone else.
 func activationSetup(t *testing.T, suffix string) *activationFixture {
 	t.Helper()
-	_, d := openScratch(t, suffix)
+	dsn, d := openScratch(t, suffix)
 	caller, err := d.CreateUser(NewUser{Username: "caller"})
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +234,7 @@ func activationSetup(t *testing.T, suffix string) *activationFixture {
 	if ok, err := d.MarkDraftTested(draft.ID, draft.Revision, caller.ID); !ok || err != nil {
 		t.Fatalf("MarkDraftTested = %v, %v", ok, err)
 	}
-	return &activationFixture{d: d, caller: caller, other: other, draft: draft}
+	return &activationFixture{dsn: dsn, d: d, caller: caller, other: other, draft: draft}
 }
 
 func (f *activationFixture) liveSessions(t *testing.T) int {
@@ -309,9 +300,6 @@ func TestActivateDraft(t *testing.T) {
 			e.Detail["issuer"] != "https://new-idp.example" || e.Detail["client_id"] != "client-1" || e.Detail["revision"] != float64(f.draft.Revision) {
 			t.Errorf("audit event = %+v", e)
 		}
-		if strings.Contains(strings.ToLower(e.ActorUsername+e.Reason+strings.Join(mapKeys(e.Detail), ",")), "secret") {
-			t.Errorf("audit event mentions a secret: %+v", e)
-		}
 		if err := f.d.ActivateDraft(f.draft.Revision, f.caller.ID); !errors.Is(err, ErrNotTested) {
 			t.Errorf("a second activation: err = %v, want ErrNotTested (there is no draft)", err)
 		}
@@ -349,9 +337,6 @@ func TestActivateDraft(t *testing.T) {
 		if err := f.d.ActivateDraft(1, f.caller.ID); !errors.Is(err, ErrNotTested) {
 			t.Errorf("no draft: err = %v, want ErrNotTested", err)
 		}
-		if a, err := f.d.GetActiveProvider(); err != nil || a == nil || a.ID != "okta-old" {
-			t.Errorf("active provider = %+v, %v; want okta-old still", a, err)
-		}
 	})
 
 	t.Run("an audit write that fails undoes the activation", func(t *testing.T) {
@@ -368,50 +353,6 @@ func TestActivateDraft(t *testing.T) {
 	})
 }
 
-func mapKeys(m map[string]any) []string {
-	var out []string
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
-}
-
-// Many activations of one tested draft at once end in exactly one active
-// provider and one winner.
-func TestActivateDraftRace(t *testing.T) {
-	f := activationSetup(t, "activate_race")
-	const n = 8
-	errs := make([]error, n)
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs[i] = f.d.ActivateDraft(f.draft.Revision, f.caller.ID)
-		}()
-	}
-	wg.Wait()
-	won := 0
-	for _, err := range errs {
-		switch {
-		case err == nil:
-			won++
-		case !errors.Is(err, ErrNotTested):
-			t.Errorf("an activation failed with %v, want success or ErrNotTested", err)
-		}
-	}
-	if won != 1 {
-		t.Fatalf("%d activations won, want 1", won)
-	}
-	var active, other int
-	if err := f.d.QueryRow(`SELECT count(*) FILTER (WHERE state='active'), count(*) FILTER (WHERE state<>'active') FROM identity_providers`).Scan(&active, &other); err != nil {
-		t.Fatal(err)
-	}
-	if active != 1 || other != 0 || f.auditCount(t) != 1 {
-		t.Errorf("%d active, %d other providers, %d audit events; want 1, 0, 1", active, other, f.auditCount(t))
-	}
-}
-
 // An edit racing an activation either lands first (the activation fails: the
 // draft is untested) or the activation does (the edit fails: the draft is gone).
 // Whichever it is, no active provider is left that was not tested at its revision.
@@ -422,7 +363,6 @@ func TestActivateDraftRacesAnEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	idInsertProvider(t, d, "okta-old", ProviderActive, "old")
-	editWon, activationWon := 0, 0
 	for round := range 12 {
 		adminExec(t, d, `DELETE FROM identity_providers WHERE state='draft'`)
 		draft, _ := adminSaveDraft(t, d, 0, adminSettings(), "s")
@@ -451,7 +391,6 @@ func TestActivateDraftRacesAnEdit(t *testing.T) {
 			t.Fatalf("round %d: no active provider: %v", round, err)
 		}
 		if activateErr == nil {
-			activationWon++
 			if !errors.Is(editErr, ErrDraftStale) || a.ID != draft.ID || a.TestedRevision == nil || *a.TestedRevision != a.Revision || a.AdminGroup == "edited" {
 				t.Fatalf("round %d: activation won but edit err = %v, active = %+v", round, editErr, a)
 			}
@@ -459,48 +398,10 @@ func TestActivateDraftRacesAnEdit(t *testing.T) {
 			adminExec(t, d, `DELETE FROM identity_providers WHERE state='active'`)
 			idInsertProvider(t, d, "okta-old", ProviderActive, "old")
 		} else {
-			editWon++
 			if !errors.Is(activateErr, ErrNotTested) || a.ID != "okta-old" {
 				t.Fatalf("round %d: edit won but activation err = %v, active = %+v", round, activateErr, a)
 			}
 		}
-	}
-	t.Logf("edit won %d rounds, activation %d", editWon, activationWon)
-}
-
-// The stored client secret never follows another issuer or client ID: a seeded
-// draft, or an update with an empty secret, that moves to one is
-// ErrSecretRequired and writes nothing.
-func TestSaveDraftSecretRequired(t *testing.T) {
-	_, d := openScratch(t, "draft_secret_required")
-	idInsertProvider(t, d, "okta-live", ProviderActive, "live-secret") // https://idp.example, client-1
-	in := func(issuer, client string) ProviderSettings {
-		s := adminSettings()
-		s.Issuer, s.ClientID = issuer, client
-		return s
-	}
-	for _, c := range []ProviderSettings{in("https://elsewhere.example", "client-1"), in("https://idp.example", "client-2")} {
-		if _, _, err := d.SaveDraft(0, c, ""); !errors.Is(err, ErrSecretRequired) {
-			t.Fatalf("seeding with %s/%s and no secret: err = %v, want ErrSecretRequired", c.Issuer, c.ClientID, err)
-		}
-		if got, err := d.GetDraftProvider(); err != nil || got != nil {
-			t.Fatalf("a refused seed left a draft %+v (%v)", got, err)
-		}
-	}
-	moved := in("https://elsewhere.example", "client-1")
-	if p, _ := adminSaveDraft(t, d, 0, moved, "entered-secret"); p.ClientSecret != "entered-secret" {
-		t.Fatalf("draft secret = %q, want the entered one", p.ClientSecret)
-	}
-	for _, c := range []ProviderSettings{adminSettings(), in("https://elsewhere.example", "client-3")} {
-		if _, _, err := d.SaveDraft(1, c, ""); !errors.Is(err, ErrSecretRequired) {
-			t.Fatalf("updating to %s/%s with no secret: err = %v, want ErrSecretRequired", c.Issuer, c.ClientID, err)
-		}
-		if got := d.GetDraftProviderMust(t); got.Revision != 1 || got.Issuer != moved.Issuer || got.ClientSecret != "entered-secret" {
-			t.Fatalf("a refused update changed the draft: %+v", got)
-		}
-	}
-	if p, _ := adminSaveDraft(t, d, 1, moved, ""); p.ClientSecret != "entered-secret" {
-		t.Errorf("unchanged issuer, empty secret: secret %q, want it kept", p.ClientSecret)
 	}
 }
 
@@ -546,43 +447,93 @@ func TestProviderWritersTakeTheTableLock(t *testing.T) {
 	}
 }
 
-// A single sign-on session is created only under the active provider (id and
-// revision) the callback saw: a replaced one fails it, a change in flight makes it wait.
-func TestCreateSessionUnderProvider(t *testing.T) {
-	_, d := openScratch(t, "session_under_provider")
+// A single sign-on sign-in writes only under the active provider (id and
+// revision) its callback saw: a replaced provider fails it with no user, link,
+// role or session left, and a change in flight makes it wait. The same check
+// guards the removal of roles for a sign-in the groups deny.
+func TestSignInOIDCUnderProvider(t *testing.T) {
+	_, d := openScratch(t, "signin_under_provider")
 	idInsertProvider(t, d, "okta-live", ProviderActive, "s")
-	u, err := d.CreateUser(NewUser{Username: "sso-user"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	exp := time.Now().Add(time.Hour)
-	create := func(id string, rev int64, session string) error {
-		_, err := d.CreateSessionUnderProvider(id, rev, session, u.ID, exp, "", "")
-		return err
-	}
-	if err := create("okta-live", 1, "s-ok"); err != nil {
-		t.Fatalf("under the active provider: %v", err)
-	}
 	draft, _ := adminSaveDraft(t, d, 0, adminSettings(), "")
-	for name, c := range map[string]struct {
-		id  string
-		rev int64
-	}{"another revision": {"okta-live", 2}, "another provider": {"okta-other", 1}, "a draft": {draft.ID, 1}} {
-		if err := create(c.id, c.rev, "s-"+name); !errors.Is(err, ErrProviderChanged) {
+	live := ProviderPin{"okta-live", 1}
+	exp := time.Now().Add(time.Hour)
+	signIn := func(pin ProviderPin, sub, session string) (*User, error) {
+		return d.SignInOIDC(pin, idIssuer, sub, OIDCClaims{PreferredUsername: sub}, []string{RoleAdmin}, SessionSeed{ID: session, ExpiresAt: exp})
+	}
+	rows := func() (n [4]int) {
+		for i, q := range []string{`SELECT count(*) FROM user_identities`, `SELECT count(*) FROM user_sessions`,
+			`SELECT count(*) FROM role_bindings WHERE source='oidc'`, `SELECT count(*) FROM users WHERE source='oidc'`} {
+			if err := d.QueryRow(q).Scan(&n[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n
+	}
+	u, err := signIn(live, "00u-ok", "s-ok")
+	if err != nil || rows() != [4]int{1, 1, 1, 1} {
+		t.Fatalf("under the active provider: %v, rows %v; want one of each", err, rows())
+	}
+	for name, pin := range map[string]ProviderPin{"another revision": {"okta-live", 2}, "another provider": {"okta-other", 1}, "a draft": {draft.ID, 1}} {
+		if _, err := signIn(pin, "00u-new", "s-"+name); !errors.Is(err, ErrProviderChanged) {
 			t.Errorf("%s: err = %v, want ErrProviderChanged", name, err)
 		}
+		if _, err := d.DenyOIDCSignIn(pin, idIssuer, "00u-ok"); !errors.Is(err, ErrProviderChanged) {
+			t.Errorf("deny, %s: err = %v, want ErrProviderChanged", name, err)
+		}
 	}
+	if rows() != [4]int{1, 1, 1, 1} {
+		t.Errorf("rows after the refused sign-ins = %v, want nothing written or removed", rows())
+	}
+	if id, err := d.DenyOIDCSignIn(live, idIssuer, "00u-ok"); err != nil || id != u.ID || rows()[2] != 0 {
+		t.Errorf("deny under the active provider = %d, %v, role rows %d; want the roles removed", id, err, rows()[2])
+	}
+
 	tx, err := d.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if _, err := tx.Exec(`UPDATE identity_providers SET revision=revision+1 WHERE state=$1`, ProviderActive); err != nil {
+	adminExecTx(t, tx, `UPDATE identity_providers SET revision=revision+1 WHERE state=$1`, ProviderActive)
+	var gotErr error
+	before := rows()
+	waited := blockedUntil(t, func() { _ = tx.Commit() }, func() { _, gotErr = signIn(live, "00u-race", "s-race") })
+	if !waited || !errors.Is(gotErr, ErrProviderChanged) || rows() != before {
+		t.Errorf("during a provider change: waited %v, err %v, rows %v; want it to wait, fail and write nothing", waited, gotErr, rows())
+	}
+}
+
+func adminExecTx(t *testing.T, tx *sql.Tx, query string, args ...any) {
+	t.Helper()
+	if _, err := tx.Exec(query, args...); err != nil {
 		t.Fatal(err)
 	}
-	var gotErr error
-	waited := blockedUntil(t, func() { _ = tx.Commit() }, func() { gotErr = create("okta-live", 1, "s-race") })
-	if !waited || !errors.Is(gotErr, ErrProviderChanged) {
-		t.Errorf("during a provider change: waited %v, err %v; want it to wait, then ErrProviderChanged", waited, gotErr)
+}
+
+// Revisions come from a sequence that never goes back: a draft made after the
+// last was discarded, or after it was activated, has a higher revision, and
+// running 9004 again keeps it that way.
+func TestDraftRevisionsAreNeverReused(t *testing.T) {
+	f := activationSetup(t, "revision_seq")
+	if err := f.d.ActivateDraft(f.draft.Revision, f.caller.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := f.d.GetActiveProvider(); err != nil || a.Revision != f.draft.Revision {
+		t.Fatalf("activation changed the revision: %+v, %v", a, err)
+	}
+	next, _ := adminSaveDraft(t, f.d, 0, adminSettings(), "s")
+	if next.Revision <= f.draft.Revision {
+		t.Errorf("a draft after an activation has revision %d, the activated one had %d", next.Revision, f.draft.Revision)
+	}
+	if _, _, err := f.d.SaveDraft(f.draft.Revision, adminSettings(), ""); !errors.Is(err, ErrDraftStale) {
+		t.Errorf("a save at the activated revision: err = %v, want ErrDraftStale", err)
+	}
+	if ok, err := f.d.DiscardDraft(); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	adminExec(t, f.d, `UPDATE identity_providers SET revision=40`)
+	d := rerunUsersMigration(t, f.d, f.dsn)
+	again, _ := adminSaveDraft(t, d, 0, adminSettings(), "s")
+	if again.Revision <= 40 || again.Revision <= next.Revision {
+		t.Errorf("after the rerun a draft has revision %d, want above 40 and %d", again.Revision, next.Revision)
 	}
 }

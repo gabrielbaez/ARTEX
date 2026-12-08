@@ -544,6 +544,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	tx, ok := s.oidc.takeTx(q.Get("state"), now)
 	if !ok {
+		// The limiter counted this, but no attempt of ours is behind it: the
+		// audit row is throttled like any other that a client can repeat.
+		counted = false
 		s.oidcDeny(w, ssoErrState, "unknown, expired or replayed state")
 		return
 	}
@@ -574,12 +577,21 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pg := s.m.pg
+	// Everything below that writes happens under the provider this callback
+	// began with (pin), in one transaction: a provider replaced meanwhile
+	// leaves no user, role or session behind.
+	pin := db.ProviderPin{ID: p.ID, Revision: p.Revision}
 	roles, ok := oidcRoles(p, claims)
 	if !ok || len(roles) == 0 {
 		// A user the groups no longer allow loses the roles an earlier
 		// sign-in gave, and the sessions that rest on them, so nothing already
 		// open keeps working.
-		if id, err := pg.DropOIDCRoles(idt.Issuer, idt.Subject); err != nil {
+		id, err := pg.DenyOIDCSignIn(pin, idt.Issuer, idt.Subject)
+		if errors.Is(err, db.ErrProviderChanged) {
+			s.oidcFail(w, cookie, ssoErrUnavailable, "the provider changed during the sign-in")
+			return
+		}
+		if err != nil {
 			logSessionStoreError("dropping the roles of a denied sign-in", err)
 		} else if id != 0 {
 			subject = id
@@ -588,14 +600,33 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrGroups, "the groups claim grants no role")
 		return
 	}
-	user, err := pg.ProvisionOIDCUser(idt.Issuer, idt.Subject, db.OIDCClaims{
+	version, ok := s.sessionVersion()
+	if !ok {
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the password version could not be read")
+		return
+	}
+	seed, err := s.newSessionSeed(r, pg, time.Duration(p.SessionTTLSeconds)*time.Second)
+	if err != nil {
+		logSessionStoreError("creating a single sign-on session", err)
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the session could not be created")
+		return
+	}
+	user, err := pg.SignInOIDC(pin, idt.Issuer, idt.Subject, db.OIDCClaims{
 		PreferredUsername: claimString(claims, "preferred_username"),
 		Email:             claimString(claims, "email"),
 		Name:              claimString(claims, "name"),
-	}, roles)
+	}, roles, seed)
+	if errors.Is(err, db.ErrProviderChanged) {
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the provider changed during the sign-in")
+		return
+	}
+	if errors.Is(err, db.ErrUserDisabled) { // disabled since it was read
+		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
+		return
+	}
 	if err != nil {
-		logSessionStoreError("provisioning a single sign-on user", err)
-		s.oidcFail(w, cookie, ssoErrUnavailable, "the user could not be provisioned")
+		logSessionStoreError("signing a single sign-on user in", err)
+		s.oidcFail(w, cookie, ssoErrUnavailable, "the user could not be signed in")
 		return
 	}
 	// The sign-in replaced the user's provider roles: the sessions the user
@@ -606,22 +637,8 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
 		return
 	}
-	version, ok := s.sessionVersion()
-	if !ok {
-		s.oidcFail(w, cookie, ssoErrUnavailable, "the password version could not be read")
-		return
-	}
 	idle := max(time.Duration(p.IdleTTLSeconds)*time.Second, oidcMinIdle)
-	// Checked again in the transaction that creates the session row.
-	session, err := s.issueSessionUnder(r, version, user, time.Duration(p.SessionTTLSeconds)*time.Second, idle, p)
-	if errors.Is(err, errAccountDisabled) {
-		s.oidcFail(w, cookie, ssoErrDisabled, "the account is disabled")
-		return
-	}
-	if errors.Is(err, errProviderChanged) {
-		s.oidcFail(w, cookie, ssoErrUnavailable, "the provider changed during the sign-in")
-		return
-	}
+	session, err := s.signNewSession(pg, version, user.ID, seed, idle)
 	if err != nil {
 		logSessionStoreError("creating a single sign-on session", err)
 		s.oidcFail(w, cookie, ssoErrUnavailable, "the session could not be created")

@@ -26,6 +26,11 @@ var (
 	ErrSecretRequired = errors.New("the client secret must be entered again when the issuer or client ID changes")
 )
 
+// RevisionSeq is the sequence every draft revision is drawn from (migration
+// 9004): a revision is never used twice, so a stale save cannot match a draft
+// made after the one it saw was discarded or activated.
+const RevisionSeq = "identity_provider_revision_seq"
+
 // lockProviders serialises the writers of identity_providers (draft saves,
 // discards, activation, recovery); it does not block plain readers.
 const lockProviders = `LOCK TABLE identity_providers IN SHARE ROW EXCLUSIVE MODE`
@@ -132,8 +137,8 @@ func (d *DB) SaveDraft(revision int64, in ProviderSettings, secret string) (*Ide
 			return nil, nil, err
 		}
 		saved, err = scanProvider(tx.QueryRow(`INSERT INTO identity_providers (id, state, issuer, client_id, client_secret, redirect_url,
-scopes, groups_claim, admin_group, operator_group, approver_group, session_ttl_seconds, idle_ttl_seconds)
-VALUES ($1, '`+ProviderDraft+`', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+providerCols,
+scopes, groups_claim, admin_group, operator_group, approver_group, session_ttl_seconds, idle_ttl_seconds, revision)
+VALUES ($1, '`+ProviderDraft+`', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, nextval('`+RevisionSeq+`')) RETURNING `+providerCols,
 			id, in.Issuer, in.ClientID, sealed, in.RedirectURL, in.Scopes, in.GroupsClaim, in.AdminGroup, in.OperatorGroup,
 			in.ApproverGroup, in.SessionTTLSeconds, in.IdleTTLSeconds))
 		if userUniqueViolation(err, "uq_identity_providers_draft") {
@@ -158,7 +163,7 @@ VALUES ($1, '`+ProviderDraft+`', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) 
 		}
 		saved, err = scanProvider(tx.QueryRow(`UPDATE identity_providers SET issuer=$2, client_id=$3,
 client_secret=COALESCE(NULLIF($4, ''), client_secret), redirect_url=$5, scopes=$6, groups_claim=$7, admin_group=$8,
-operator_group=$9, approver_group=$10, session_ttl_seconds=$11, idle_ttl_seconds=$12, revision=revision+1,
+operator_group=$9, approver_group=$10, session_ttl_seconds=$11, idle_ttl_seconds=$12, revision=nextval('`+RevisionSeq+`'),
 tested_revision=NULL, tested_by_user_id=NULL, updated_at=now() WHERE id=$1 RETURNING `+providerCols,
 			cur.ID, in.Issuer, in.ClientID, sealed, in.RedirectURL, in.Scopes, in.GroupsClaim, in.AdminGroup, in.OperatorGroup,
 			in.ApproverGroup, in.SessionTTLSeconds, in.IdleTTLSeconds))
@@ -263,4 +268,64 @@ RETURNING issuer, client_id`, revision, callerID).Scan(&issuer, &clientID)
 		return err
 	}
 	return tx.Commit()
+}
+
+// ErrProviderChanged: the active identity provider is not the one (id and
+// revision) a single sign-on sign-in began under.
+var ErrProviderChanged = errors.New("the active identity provider changed")
+
+// ProviderPin is the active provider a sign-in began under.
+type ProviderPin struct {
+	ID       string
+	Revision int64
+}
+
+// pinActive reads the active provider row FOR SHARE in tx and reports
+// ErrProviderChanged when it is not pin. An activation or a recovery, which
+// write that row, wait for the transaction or finished first.
+func pinActive(tx *sql.Tx, pin ProviderPin) error {
+	var one int
+	err := tx.QueryRow(`SELECT 1 FROM identity_providers WHERE state=$1 AND id=$2 AND revision=$3 FOR SHARE`,
+		ProviderActive, pin.ID, pin.Revision).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrProviderChanged
+	}
+	return err
+}
+
+// SignInOIDC is ProvisionOIDCUser followed by the session row of seed, in one
+// transaction that starts by checking the active provider (ErrProviderChanged):
+// a callback that began under a provider since replaced leaves no user, link,
+// role or session behind. A disabled user is returned with nothing written.
+func (d *DB) SignInOIDC(pin ProviderPin, issuer, subject string, claims OIDCClaims, roles []string, seed SessionSeed) (*User, error) {
+	return d.provisionWith(issuer, subject, roles, func(tx *sql.Tx) (*User, error) {
+		if err := pinActive(tx, pin); err != nil {
+			return nil, err
+		}
+		u, err := d.provisionOIDCUser(tx, issuer, subject, claims, roles)
+		if err != nil || u.DisabledAt != nil {
+			return u, err
+		}
+		if _, err := createSession(tx, seed.ID, u.ID, seed.ExpiresAt, seed.UserAgent, seed.ClientIP); err != nil {
+			return nil, err
+		}
+		return u, tx.Commit()
+	})
+}
+
+// DenyOIDCSignIn is DropOIDCRoles for a sign-in the groups no longer allow,
+// under the same provider check as SignInOIDC.
+func (d *DB) DenyOIDCSignIn(pin ProviderPin, issuer, subject string) (userID int64, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if err := pinActive(tx, pin); err != nil {
+		return 0, err
+	}
+	if userID, err = d.dropOIDCRoles(tx, issuer, subject); err != nil {
+		return 0, err
+	}
+	return userID, tx.Commit()
 }
