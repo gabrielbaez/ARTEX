@@ -55,6 +55,13 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
+	// Switching the target gate off lets the task reach what the gate would hold
+	// for approval: an approver's decision. Any false needs it, not only a true
+	// to false change, so a racing switch-on cannot be undone by an operator.
+	// Switching it on stays open.
+	if request.TargetGate != nil && !*request.TargetGate && !s.requireRole(w, r, db.RoleApprover) {
+		return
+	}
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate}
 	if patch.TargetGate != nil {
 		patch.ChangedBy = s.approver(r)

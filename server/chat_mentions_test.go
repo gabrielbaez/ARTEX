@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -315,8 +316,17 @@ func TestChatMentionConversationReceivesServerDetails(t *testing.T) {
 	}
 	t.Cleanup(func() { waitRetestIdle(t, s); _, _ = s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, c.ID) })
 	message := fmt.Sprintf("Please review @[finding#%d example]", fid)
+	// The auto agent holds platform tools, so only an admin may message it.
+	send := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		r.SetPathValue("id", strconv.FormatInt(c.ID, 10))
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, &Principal{Roles: []string{db.RoleAdmin}}))
+		w := httptest.NewRecorder()
+		s.pgSendConversationMessage(w, r)
+		return w
+	}
 	body, _ := json.Marshal(map[string]any{"message": message})
-	w := retestRequest(s.pgSendConversationMessage, http.MethodPost, c.ID, string(body))
+	w := send(string(body))
 	if w.Code != 202 {
 		t.Fatalf("send: %d %s", w.Code, w.Body)
 	}
@@ -340,7 +350,7 @@ func TestChatMentionConversationReceivesServerDetails(t *testing.T) {
 	if !foundUser || !foundResult {
 		t.Fatalf("turn incomplete: user=%v result=%v", foundUser, foundResult)
 	}
-	w = retestRequest(s.pgSendConversationMessage, http.MethodPost, c.ID, `{"message":"@[finding#9223372036854775807]"}`)
+	w = send(`{"message":"@[finding#9223372036854775807]"}`)
 	if w.Code != 400 {
 		t.Fatalf("missing ref send: %d %s", w.Code, w.Body)
 	}

@@ -97,6 +97,9 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management")
 		return
 	}
+	if !s.requireAgentRun(w, r, pg, a.Key) {
+		return
+	}
 	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
 		t, err := pg.GetTool(key)
 		if err != nil {
