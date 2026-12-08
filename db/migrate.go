@@ -92,6 +92,16 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	return out, nil
 }
 
+// forkSeriesBase separates the two migration series: upstream files are numbered
+// below it and are ported from upstream in their order, this fork's own start
+// above it (9001, 9002, ...). The two never interleave, so each is ordered on
+// its own: an upstream migration ported later (0030) must still apply on a
+// database that already has a fork migration, while an old number in the same
+// series stays refused.
+const forkSeriesBase = 9000
+
+func isForkMigration(version int) bool { return version > forkSeriesBase }
+
 // applyMigrations brings the database up to the migrations in fsys. conn must
 // be the connection that holds the schema advisory lock (see Open); every
 // statement runs on it, so nothing here waits on that lock again.
@@ -99,7 +109,7 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 // It fails closed before applying anything when the database records a version
 // this binary does not ship, or an applied migration whose name or checksum
 // differs from the file, or a pending migration is older than the newest
-// applied one. Each pending migration then runs in its own
+// applied one of its series (see forkSeriesBase). Each pending migration then runs in its own
 // transaction together with its schema_migrations row; a failure rolls that one
 // back and stops, leaving earlier migrations applied.
 func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
@@ -153,15 +163,19 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		}
 	}
 
-	// A pending version below the newest applied one would run out of order on
-	// this database: refuse it before writing anything.
-	if len(appliedVersions) > 0 {
-		maxVersion := appliedVersions[len(appliedVersions)-1]
-		for _, m := range migrations {
-			if _, done := applied[m.version]; !done && m.version < maxVersion {
-				return fmt.Errorf("migration %s (%04d) is older than the applied migration %s (%04d); migrations must be appended, never inserted",
-					m.name, m.version, applied[maxVersion].name, maxVersion)
-			}
+	// A pending version below the newest applied one of its own series would run
+	// out of order on this database: refuse it before writing anything.
+	newest := map[bool]int{}
+	for _, v := range appliedVersions { // ascending, so the last of a series is its newest
+		newest[isForkMigration(v)] = v
+	}
+	for _, m := range migrations {
+		if _, done := applied[m.version]; done {
+			continue
+		}
+		if top := newest[isForkMigration(m.version)]; top > m.version {
+			return fmt.Errorf("migration %s (%04d) is older than the applied migration %s (%04d); migrations must be appended, never inserted",
+				m.name, m.version, applied[top].name, top)
 		}
 	}
 

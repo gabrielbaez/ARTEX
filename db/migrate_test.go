@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -148,9 +149,12 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	return applied
 }
 
-// The embedded migrations are numbered 1..N with no gap. Open applies them in
-// version order, so a missing number is a migration left out of the tree.
+// The embedded migrations form two series, each numbered without a gap: the
+// upstream ones from 1, and this fork's own from forkMigrationBase, a range
+// upstream never reaches. Open applies them in version order, so a missing
+// number is a migration left out of the tree.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
+	const forkMigrationBase = 9001
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
 		t.Fatal(err)
@@ -162,9 +166,18 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	for i, m := range ms {
 		versions[i] = m.version
 	}
-	for i, m := range ms {
-		if m.version != i+1 {
-			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+	upstream, fork := 0, 0
+	for _, m := range ms {
+		if m.version < forkMigrationBase {
+			upstream++
+			if m.version != upstream {
+				t.Fatalf("embedded migration versions %v are not contiguous: %s is upstream number %d, want version %d", versions, m.name, upstream, upstream)
+			}
+			continue
+		}
+		fork++
+		if want := forkMigrationBase + fork - 1; m.version != want {
+			t.Fatalf("embedded migration versions %v are not contiguous: %s is fork number %d, want version %d", versions, m.name, fork, want)
 		}
 	}
 }
@@ -427,6 +440,80 @@ func TestMigrationsRefuseOutOfOrderVersion(t *testing.T) {
 	if usage {
 		t.Error("llm_usage exists: the refused 0002 migration ran")
 	}
+}
+
+// The upstream and the fork series are ordered separately: a fork migration
+// applied does not block an upstream one ported later, and an old number in the
+// same series is still refused, before anything is written.
+func TestMigrationsOrderIsPerSeries(t *testing.T) {
+	noop := func() *fstest.MapFile { return &fstest.MapFile{Data: []byte("SELECT 1;")} }
+	files := func(names ...string) fstest.MapFS {
+		out := fstest.MapFS{}
+		for _, n := range names {
+			out[n] = noop()
+		}
+		return out
+	}
+	versions := func(t *testing.T, dsn string) []int {
+		t.Helper()
+		raw, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		var out []int
+		for _, m := range readApplied(t, &DB{raw}) {
+			out = append(out, m.version)
+		}
+		return out
+	}
+	open := func(t *testing.T, dsn string, fsys fstest.MapFS) error {
+		t.Helper()
+		d, err := openWithMigrations(dsn, fsys)
+		if err == nil {
+			d.Close()
+		}
+		return err
+	}
+
+	t.Run("an upstream migration applies after a fork one", func(t *testing.T) {
+		dsn := scratchDSN(t, "series_up")
+		if err := open(t, dsn, files("0001_a.sql", "0029_b.sql", "9001_f.sql")); err != nil {
+			t.Fatal(err)
+		}
+		if err := open(t, dsn, files("0001_a.sql", "0029_b.sql", "0030_c.sql", "9001_f.sql")); err != nil {
+			t.Fatalf("0030 pending with 0029 and 9001 applied: %v", err)
+		}
+		if got := versions(t, dsn); !slices.Equal(got, []int{1, 29, 30, 9001}) {
+			t.Fatalf("applied versions = %v, want 1 29 30 9001", got)
+		}
+	})
+	t.Run("an older upstream number is refused", func(t *testing.T) {
+		dsn := scratchDSN(t, "series_old")
+		if err := open(t, dsn, files("0001_a.sql", "0029_b.sql", "9001_f.sql")); err != nil {
+			t.Fatal(err)
+		}
+		err := open(t, dsn, files("0001_a.sql", "0028_x.sql", "0029_b.sql", "9001_f.sql"))
+		if err == nil || !strings.Contains(err.Error(), "0028_x.sql (0028) is older than the applied migration 0029_b.sql (0029)") {
+			t.Fatalf("0028 pending with 0029 applied: %v", err)
+		}
+		if got := versions(t, dsn); !slices.Equal(got, []int{1, 29, 9001}) {
+			t.Fatalf("applied versions = %v, want 1 29 9001", got)
+		}
+	})
+	t.Run("an older fork number is refused", func(t *testing.T) {
+		dsn := scratchDSN(t, "series_fork")
+		if err := open(t, dsn, files("0001_a.sql", "9002_g.sql")); err != nil {
+			t.Fatal(err)
+		}
+		err := open(t, dsn, files("0001_a.sql", "9001_f.sql", "9002_g.sql"))
+		if err == nil || !strings.Contains(err.Error(), "9001_f.sql (9001) is older than the applied migration 9002_g.sql (9002)") {
+			t.Fatalf("9001 pending with 9002 applied: %v", err)
+		}
+		if got := versions(t, dsn); !slices.Equal(got, []int{1, 9002}) {
+			t.Fatalf("applied versions = %v, want 1 9002", got)
+		}
+	})
 }
 
 // A database from before withdrawn_at has lesson evidence and no 0012 row.
