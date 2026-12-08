@@ -68,6 +68,10 @@ const (
 	oidcMinIdle = 5 * time.Minute
 
 	oidcPurposeLogin = "login"
+	// oidcPurposeTest is a test sign-in of the draft provider by an admin: it
+	// proves a provider works and who may sign in, and creates nothing
+	// (oidcTestCallback).
+	oidcPurposeTest = "test"
 )
 
 // The codes of /login/#sso_error=<code>, the only thing a failure tells the
@@ -94,6 +98,7 @@ type oidcTx struct {
 	providerID string
 	revision   int64 // of the provider when it started; a change ends the attempt
 	purpose    string
+	userID     int64  // the admin who started a test sign-in (oidcPurposeTest); 0 for a login
 	cookie     string // name of the binding cookie this attempt set
 	ip         string // client address that started it, for the per-address cap
 	created    time.Time
@@ -188,6 +193,25 @@ func (o *oidcState) takeTx(state string, now time.Time) (*oidcTx, bool) {
 	}
 	delete(o.txs, k)
 	return tx, now.Sub(tx.created) < oidcTxTTL
+}
+
+// dropCached forgets the discovered active provider, after the active provider
+// was replaced.
+func (o *oidcState) dropCached() {
+	o.buildMu.Lock()
+	defer o.buildMu.Unlock()
+	o.cached = nil
+}
+
+// peekPurpose returns the purpose of the live transaction for state, "" when
+// there is none, without taking it.
+func (o *oidcState) peekPurpose(state string, now time.Time) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if tx, ok := o.txs[sha256.Sum256([]byte(state))]; ok && now.Sub(tx.created) < oidcTxTTL {
+		return tx.purpose
+	}
+	return ""
 }
 
 // putHandoff stores h under code, and reports false when the map is full of
@@ -339,6 +363,10 @@ func httpsURL(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != ""
 }
 
+// errOIDCEndpoint: the discovery document lacks an endpoint or names one that
+// is not https.
+var errOIDCEndpoint = errors.New("the discovery document names an endpoint that is missing or not https")
+
 // oidcDiscover reads the provider's discovery document and builds its ID token
 // verifier (issuer, audience = the client id, signature, expiry). The issuer
 // and every endpoint the document names must be https.
@@ -365,7 +393,7 @@ func (s *Server) oidcDiscover(ctx context.Context, p *db.IdentityProvider) (*oid
 		return nil, nil, nil, err
 	}
 	if ep := provider.Endpoint(); !httpsURL(ep.AuthURL) || !httpsURL(ep.TokenURL) || !httpsURL(meta.JWKSURI) {
-		return nil, nil, nil, errors.New("the discovery document names an endpoint that is not https")
+		return nil, nil, nil, errOIDCEndpoint
 	}
 	return provider, provider.Verifier(&oidc.Config{ClientID: p.ClientID}), client, nil
 }
@@ -489,6 +517,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcDeny(w, ssoErrUnavailable, "no data source")
 		return
 	}
+	// A test sign-in of the draft provider has its own handler: it does not
+	// need an active provider, and never signs anyone in.
+	if s.oidc.peekPurpose(r.URL.Query().Get("state"), time.Now()) == oidcPurposeTest {
+		s.oidcTestCallback(w, r)
+		return
+	}
 	p, err := s.m.pg.GetActiveProvider()
 	if err != nil {
 		logSessionStoreError("identity provider lookup", err)
@@ -534,46 +568,9 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, cookie, ssoErrProvider, "the provider could not be discovered")
 		return
 	}
-	ctx, cancel := context.WithTimeout(oidc.ClientContext(r.Context(), pc.client), oidcHTTPTimeout)
-	defer cancel()
-	conf, ok := oidcOAuth(p, pc)
-	if !ok {
-		s.oidcFail(w, cookie, ssoErrProvider, "the provider's scopes do not include openid")
-		return
-	}
-	tok, err := conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(tx.verifier))
-	if err != nil {
-		s.oidcFail(w, cookie, ssoErrProvider, "the code exchange failed")
-		return
-	}
-	rawID, _ := tok.Extra("id_token").(string)
-	if rawID == "" {
-		s.oidcFail(w, cookie, ssoErrToken, "the token response has no ID token")
-		return
-	}
-	idt, err := pc.verifier.Verify(ctx, rawID)
-	if err != nil {
-		var expired *oidc.TokenExpiredError
-		if errors.As(err, &expired) {
-			s.oidcFail(w, cookie, ssoErrToken, "the ID token has expired")
-		} else {
-			s.oidcFail(w, cookie, ssoErrToken, "the ID token did not verify")
-		}
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(tx.nonce)) != 1 || idt.Subject == "" {
-		s.oidcFail(w, cookie, ssoErrToken, "the ID token does not match the sign-in")
-		return
-	}
-	var claims map[string]json.RawMessage
-	if err := idt.Claims(&claims); err != nil {
-		s.oidcFail(w, cookie, ssoErrToken, "the ID token claims could not be read")
-		return
-	}
-	// With several audiences the token must say which party it was issued to
-	// (OpenID Connect Core 3.1.3.7), and that is this client.
-	if len(idt.Audience) > 1 && claimString(claims, "azp") != p.ClientID {
-		s.oidcFail(w, cookie, ssoErrToken, "the ID token has several audiences and is not authorized for this client")
+	idt, claims, failCode, reason := s.oidcRedeem(r, p, pc, tx, q.Get("code"))
+	if failCode != "" {
+		s.oidcFail(w, cookie, failCode, reason)
 		return
 	}
 	pg := s.m.pg
@@ -635,6 +632,50 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	// transaction's own 10 minutes were meant to cover.
 	oidcSetCookie(w, cookie, c.Value, int(oidcHandoffTTL/time.Second)+30)
 	redirectTo(w, oidcLoginPage+"#handoff="+code)
+}
+
+// oidcRedeem exchanges the authorization code of a callback for the ID token
+// of the sign-in tx, with provider p (discovered as pc), and checks the token:
+// signature, issuer, audience, expiry, the nonce of tx and, with several
+// audiences, the authorized party. It returns the token and its claims. A
+// failure is the ssoErr code the browser is told and a fixed reason for the
+// log, and the code is empty on success. A test sign-in uses it too
+// (oidcTestCallback), so both check a token the same way.
+func (s *Server) oidcRedeem(r *http.Request, p *db.IdentityProvider, pc *oidcProvider, tx *oidcTx, code string) (idt *oidc.IDToken, claims map[string]json.RawMessage, failCode, reason string) {
+	ctx, cancel := context.WithTimeout(oidc.ClientContext(r.Context(), pc.client), oidcHTTPTimeout)
+	defer cancel()
+	conf, ok := oidcOAuth(p, pc)
+	if !ok {
+		return nil, nil, ssoErrProvider, "the provider's scopes do not include openid"
+	}
+	tok, err := conf.Exchange(ctx, code, oauth2.VerifierOption(tx.verifier))
+	if err != nil {
+		return nil, nil, ssoErrProvider, "the code exchange failed"
+	}
+	rawID, _ := tok.Extra("id_token").(string)
+	if rawID == "" {
+		return nil, nil, ssoErrToken, "the token response has no ID token"
+	}
+	idt, err = pc.verifier.Verify(ctx, rawID)
+	if err != nil {
+		var expired *oidc.TokenExpiredError
+		if errors.As(err, &expired) {
+			return nil, nil, ssoErrToken, "the ID token has expired"
+		}
+		return nil, nil, ssoErrToken, "the ID token did not verify"
+	}
+	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(tx.nonce)) != 1 || idt.Subject == "" {
+		return nil, nil, ssoErrToken, "the ID token does not match the sign-in"
+	}
+	if err := idt.Claims(&claims); err != nil {
+		return nil, nil, ssoErrToken, "the ID token claims could not be read"
+	}
+	// With several audiences the token must say which party it was issued to
+	// (OpenID Connect Core 3.1.3.7), and that is this client.
+	if len(idt.Audience) > 1 && claimString(claims, "azp") != p.ClientID {
+		return nil, nil, ssoErrToken, "the ID token has several audiences and is not authorized for this client"
+	}
+	return idt, claims, "", ""
 }
 
 func bindingHash(value string) []byte {
