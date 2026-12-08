@@ -318,6 +318,7 @@ func (s *Server) checkSession(token string) (*Principal, error) {
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
 		return nil, nil
 	}
+	s.refreshPasswordVersion()
 	claims, ok := verifiedClaims(token, s.jwtKey, s.pwdVersion.Load())
 	if !ok {
 		return nil, nil
@@ -790,6 +791,33 @@ func (s *Server) passwordVersionKey() string {
 		return s.authVersionKey
 	}
 	return authPwdVersionKey
+}
+
+// refreshPasswordVersion reads auth.password_version again, at most once per
+// sessionRecheck, and raises the version this process holds when another
+// process (artex -identity-recover, reset-password.sh) bumped it: the tokens
+// without a session row, which only the version can end, then stop working
+// without a restart. A failed or missing read changes nothing, and the version
+// never goes down, so a read that began before a password change cannot undo it.
+func (s *Server) refreshPasswordVersion() {
+	if s.sessions != nil || s.m == nil || s.m.pg == nil { // s.sessions: a store that is not the database
+		return
+	}
+	now, last := time.Now().UnixNano(), s.pwdChecked.Load()
+	if now-last < int64(sessionRecheck) || !s.pwdChecked.CompareAndSwap(last, now) {
+		return
+	}
+	raw, ok, err := s.m.pg.GetSetting(s.passwordVersionKey())
+	if err != nil || !ok {
+		return
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	for err == nil {
+		cur := s.pwdVersion.Load()
+		if n <= cur || s.pwdVersion.CompareAndSwap(cur, n) {
+			return
+		}
+	}
 }
 
 // applyPasswordVersion records a version that was just committed.

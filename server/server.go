@@ -80,6 +80,9 @@ type Server struct {
 	// rejected until login reads it again.
 	pwdVersion atomic.Int64
 	pwdState   atomic.Int32
+	// pwdChecked is when (UnixNano) the stored version was last read again by
+	// refreshPasswordVersion.
+	pwdChecked atomic.Int64
 	// authHashKey and authVersionKey override the settings keys. Empty uses
 	// the production keys. Tests set unique keys so a shared database is left alone.
 	authHashKey    string

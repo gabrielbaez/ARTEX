@@ -44,8 +44,8 @@ func randomPassword() (string, error) {
 // A running server needs no restart: it reads the provider from the database
 // at every request, and its cached session checks of a revoked session end
 // within sessionRecheck. The password version is bumped as by
-// reset-password.sh, so a process started before it only stops trusting the
-// tokens issued without a session row once it restarts.
+// reset-password.sh, and a running server reads it again within sessionRecheck
+// (refreshPasswordVersion), so the tokens without a session row end too.
 func RecoverIdentity(pg *db.DB, out io.Writer) error {
 	if pg == nil {
 		return errors.New("identity recovery needs the PostgreSQL database")

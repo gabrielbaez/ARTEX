@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -174,5 +175,32 @@ func TestRecoveryPassword(t *testing.T) {
 	}
 	if len(chars) < len(recoveryAlphabet)-3 {
 		t.Errorf("200 passwords used %d of %d characters", len(chars), len(recoveryAlphabet))
+	}
+}
+
+// A token issued before sessions had rows is ended by the password version
+// alone. A recovery run by another process bumps it, and the live server reads
+// it again within sessionRecheck: the token stops working without a restart.
+func TestRecoverIdentityEndsLegacyTokensWithoutRestart(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	keepSettings(t, e.pg, authPwdVersionKey, authPassKey)
+	e.s.authVersionKey = authPwdVersionKey // the key the recovery bumps, not the test's own
+	e.s.loadPasswordVersion()
+	legacy, err := signJWTVersion(e.s.jwtKey, e.s.pwdVersion.Load())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := protectedStatus(e.s, legacy); got != 200 {
+		t.Fatalf("the legacy token before recovery = %d", got)
+	}
+	if err := RecoverIdentity(e.pg, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(sessionRecheck + 3*time.Second)
+	for protectedStatus(e.s, legacy) == 200 {
+		if time.Now().After(deadline) {
+			t.Fatal("a legacy token still works long after the recovery")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
