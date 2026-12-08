@@ -19,6 +19,10 @@ const (
 // updateTaskMetadata changes list-only task metadata. It intentionally does not
 // touch lifecycle state, scheduling, or the task's immutable description/goal.
 func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	taskID := r.PathValue("id")
 	if _, ok := s.m.Task(taskID); !ok {
 		writeErr(w, http.StatusNotFound, "task not found")
@@ -70,7 +74,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate}
 	if patch.TargetGate != nil {
 		patch.ChangedBy = s.approver(r)
-		if by := s.humanActor(r); by.userIDPtr() != nil {
+		if by.userIDPtr() != nil {
 			patch.ActorUserID, patch.ActorName = by.userIDPtr(), actorName(by)
 		}
 		patch.ClientIP = clientIP(r, s.trustedProxies)

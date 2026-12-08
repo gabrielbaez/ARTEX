@@ -1403,7 +1403,10 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	var me *Principal
 	mine := r.URL.Query().Get("mine") == "1"
 	if mine {
-		me = s.humanActor(r)
+		var ok bool
+		if me, ok = s.requireHumanActor(w, r); !ok {
+			return
+		}
 	}
 	dtos := make([]TaskDTO, 0, len(list))
 	kept := make([]*Task, 0, len(list))
@@ -1473,6 +1476,10 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 // control pauses/resumes a task's autonomous execution (planner + workers);
 // resume_planning clears the planner recovery state of a running task.
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -1489,7 +1496,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "action must be pause|resume|resume_planning")
 		return
 	}
-	result, err := s.applyTaskControlFor(t, req.Action, agent.AbortPausedByUser, s.humanActor(r))
+	result, err := s.applyTaskControlFor(t, req.Action, agent.AbortPausedByUser, by)
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -1501,6 +1508,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 // worker is always stopped before state mutation/cleanup, preventing tool output
 // that arrives after the user action from recreating deleted blackboard records.
 func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -1537,7 +1548,7 @@ func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The reason is free text: it stays in the intent, not in this row.
-	s.recordAction(t, s.humanActor(r), "intent_"+req.Action, fmt.Sprintf("Intent #%d: %s", iid, req.Action), map[string]any{"intent_id": iid})
+	s.recordAction(t, by, "intent_"+req.Action, fmt.Sprintf("Intent #%d: %s", iid, req.Action), map[string]any{"intent_id": iid})
 	writeJSON(w, 200, result)
 }
 
@@ -1555,6 +1566,10 @@ func restoreRerunIntent(t *Task, before *db.Node) error {
 }
 
 func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -1584,7 +1599,7 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "intent is not in a rerunnable state (only blocked/exhausted/stopped can be rerun)")
 		return
 	}
-	queued, err := s.admitTaskBy(t, "resume", s.humanActor(r))
+	queued, err := s.admitTaskBy(t, "resume", by)
 	if err != nil {
 		if rollbackErr := restoreRerunIntent(t, before); rollbackErr != nil {
 			err = fmt.Errorf("%w; restore intent %d after admission failure: %v", err, iid, rollbackErr)
@@ -1599,6 +1614,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 // rerunBlocked batch-reruns every blocked intent of this task (handy for one-click retry of the many blocked
 // intents one network/LLM disconnection leaves behind), setting them back to open and reviving the task; returns how many were reopened.
 func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -1628,7 +1647,7 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	}
 	queued := false
 	if n > 0 {
-		queued, err = s.admitTaskBy(t, "resume", s.humanActor(r))
+		queued, err = s.admitTaskBy(t, "resume", by)
 		if err != nil {
 			rollbackErrors := make([]string, 0)
 			for _, intent := range before {
@@ -2025,6 +2044,10 @@ type taskCredentialReq struct {
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -2102,7 +2125,6 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	by := s.humanActor(r)
 	creatorID, createdVia := createdAttribution(by)
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
@@ -2499,6 +2521,10 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -2525,11 +2551,15 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonTaskScope, map[string]any{"task_id": taskID, "kind": ts.Kind, "value": ts.Value})
-	s.recordAction(t, s.humanActor(r), "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
+	s.recordAction(t, by, "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
 	writeJSON(w, 200, ts)
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -2556,7 +2586,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditDecision(r, auditEventDecisionScopeRevoked, auditReasonTaskScope, map[string]any{"task_id": taskID, "scope_id": scopeID})
-	s.recordAction(t, s.humanActor(r), "scope_delete", fmt.Sprintf("Scope row #%d removed", scopeID), map[string]any{"scope_id": scopeID})
+	s.recordAction(t, by, "scope_delete", fmt.Sprintf("Scope row #%d removed", scopeID), map[string]any{"scope_id": scopeID})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -4781,6 +4811,10 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	// The main agent can be bound to platform tools, which only an admin may use over HTTP.
 	if s.m.pg != nil && !s.requireAgentRun(w, r, s.m.pg, "mainagent") {
 		return
@@ -4808,7 +4842,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mode, reply, err := s.startTaskChat(t, taskChatTurn{Message: req.Message, AgentMessage: agentMessage, Attachments: req.Attachments, Seg: req.Seg, By: s.humanActor(r)})
+	mode, reply, err := s.startTaskChat(t, taskChatTurn{Message: req.Message, AgentMessage: agentMessage, Attachments: req.Attachments, Seg: req.Seg, By: by})
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -5133,6 +5167,10 @@ func atoiDefault(s string, d int) int {
 const maxExtendTaskSeconds = 3600
 
 func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	id := r.PathValue("id")
 	t, ok := s.m.Task(id)
 	if !ok {
@@ -5176,7 +5214,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 			Worker:  "system",
 			Kind:    "text",
 			Summary: fmt.Sprintf("Task timeout extended by +%ds (total budget=%ds)", req.Seconds, newTimeout),
-		}, s.humanActor(r)))
+		}, by))
 	}
 	var remS int64
 	if dlUnix > 0 {

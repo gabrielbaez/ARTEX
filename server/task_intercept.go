@@ -1,6 +1,8 @@
 package server
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -138,12 +140,15 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 	if req.Action == "allow" && !s.requireRole(w, r, db.RoleApprover) {
 		return
 	}
-	rule, err := pg.Assets().UpdateTaskInterceptRule(taskID, ruleID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
+	edit, err := pg.Assets().EditTaskInterceptRule(taskID, ruleID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, rule)
+	if edit.Changed {
+		s.auditRuleChanged(r, auditReasonTaskRule, assetRuleChange(edit, taskID))
+	}
+	writeJSON(w, 200, edit.After)
 }
 
 func (s *Server) taskInterceptDeleteRule(w http.ResponseWriter, r *http.Request) {
@@ -206,9 +211,14 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	if err := pg.Assets().ToggleTaskInterceptRule(taskID, ruleID, req.Enabled); err != nil {
+	edit, err := pg.Assets().SetTaskInterceptRuleEnabled(taskID, ruleID, req.Enabled)
+	// A rule that is not there is answered as before: nothing to switch, nothing to record.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if err == nil && edit.Changed {
+		s.auditRuleChanged(r, auditReasonTaskRule, assetRuleChange(edit, taskID))
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }
