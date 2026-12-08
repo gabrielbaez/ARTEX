@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -95,6 +96,16 @@ func (m *memSessions) TouchLastLogin(int64) error {
 	defer m.mu.Unlock()
 	m.lastLogins++
 	return m.err
+}
+
+func (m *memSessions) GetUserByID(id int64) (*db.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil || id != m.user.ID {
+		return nil, m.err
+	}
+	c := *m.user
+	return &c, nil
 }
 
 func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, ip string) (*db.UserSession, error) {
@@ -230,7 +241,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 // protectedStatus runs a request with token through requireAuth.
 func protectedStatus(s *Server, token string) int {
 	w := httptest.NewRecorder()
-	s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	})).ServeHTTP(w, requestWithToken("GET", "/api/tasks", token))
 	return w.Code
@@ -905,7 +916,7 @@ func TestRequireAuthPassesPrincipal(t *testing.T) {
 	}
 	var who string
 	var p *Principal
-	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := s.requireAuth(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ = principalFrom(r.Context())
 		store.err = errors.New("db down") // a second check would fail now
 		who = s.approver(r)
@@ -1337,4 +1348,105 @@ func TestPasswordWritesUserAndMirror(t *testing.T) {
 	if u, _ := s.m.pg.GetUserByID(bob.ID); u == nil || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("bobs-password-2")) != nil {
 		t.Errorf("bob's password after his change = %+v", u)
 	}
+}
+
+func meRequest(h http.Handler, tok string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", "/api/auth/me", nil)
+	if tok != "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// /api/auth/me answers with the user of the request's own session, read from
+// the users table, and nothing of its password. A session of another user
+// gets that user, not whoever signed in last.
+func TestMeReturnsTheSessionsUser(t *testing.T) {
+	store := newMemSessions()
+	email := "alice@example.test"
+	store.user = &db.User{ID: 7, Username: "alice", DisplayName: "Alice A.", Email: &email,
+		Source: db.UserSourceLocal, PasswordHash: "secret-hash"}
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	h := s.handlerFor(s.apiRoutes())
+	tok := tokenFor(t, s, store.user)
+
+	w := meRequest(h, tok)
+	if w.Code != 200 {
+		t.Fatalf("status %d body=%s", w.Code, w.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": float64(7), "username": "alice", "display_name": "Alice A.",
+		"email": email, "source": db.UserSourceLocal, "is_break_glass": false}
+	if !maps.Equal(got, want) {
+		t.Errorf("me = %v, want %v", got, want)
+	}
+	if strings.Contains(w.Body.String(), "secret-hash") {
+		t.Error("the password hash is in the reply")
+	}
+
+	// The same server, a session of the ARTEX user: it is reported as ARTEX.
+	store.user = &db.User{ID: 1, Username: artexUsername, DisplayName: artexUsername, Source: db.UserSourceLocal, IsBreakGlass: true}
+	artex := tokenFor(t, s, store.user)
+	if w := meRequest(h, artex); w.Code != 200 || !strings.Contains(w.Body.String(), `"username":"ARTEX"`) || !strings.Contains(w.Body.String(), `"is_break_glass":true`) {
+		t.Errorf("ARTEX me: status %d body=%s", w.Code, w.Body.String())
+	}
+	// The first token's user is no longer in the store.
+	if w := meRequest(h, tok); w.Code != 401 {
+		t.Errorf("a session whose user is gone from the store: status %d, want 401", w.Code)
+	}
+	if w := meRequest(h, ""); w.Code != 401 {
+		t.Errorf("no token: status %d, want 401", w.Code)
+	}
+	now := time.Now()
+	store.user.DisabledAt = &now
+	expireCacheEntries(s)
+	if w := meRequest(h, artex); w.Code != 401 {
+		t.Errorf("disabled user: status %d, want 401", w.Code)
+	}
+}
+
+// Every /api/auth/ response is marked no-store, whatever its status, so
+// neither a token nor "who is signed in" is kept by a browser or a proxy.
+func TestAuthResponsesAreNoStore(t *testing.T) {
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, m: &Manager{}, loginLimit: newLoginLimiter(time.Now)}
+	h := s.handlerFor(s.apiRoutes())
+	tok := tokenFor(t, s, store.user)
+	for _, tc := range []struct {
+		method, path string
+		bearer       bool
+	}{
+		{"GET", "/api/auth/me", true},
+		{"GET", "/api/auth/me", false},
+		{"GET", "/api/auth/status", false},
+		{"POST", "/api/auth/logout", true},
+		{"POST", "/api/auth/logout", false},
+		{"POST", "/api/auth/login", false},
+		{"GET", "/api/auth/nothing", false},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.bearer {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s %s bearer=%v (status %d): Cache-Control = %q, want no-store", tc.method, tc.path, tc.bearer, w.Code, got)
+		}
+	}
+}
+
+// tokenFor returns a token for a new session of user u.
+func tokenFor(t *testing.T, s *Server, u *db.User) string {
+	t.Helper()
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), s.pwdVersion.Load(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }

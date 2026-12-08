@@ -30,6 +30,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 const (
@@ -290,6 +291,16 @@ func principalFrom(ctx context.Context) (*Principal, bool) {
 	return p, ok && p != nil
 }
 
+// requestPrincipal returns the principal requireAuth put in r's context, or
+// checks the request's token itself for a handler called without requireAuth.
+// Like checkSession, nil with a nil error means no live session.
+func (s *Server) requestPrincipal(r *http.Request) (*Principal, error) {
+	if p, ok := principalFrom(r.Context()); ok {
+		return p, nil
+	}
+	return s.checkSession(extractToken(r))
+}
+
 // checkSession returns the principal of token when it is a live session: a
 // valid token for the password version this process has loaded, whose session
 // row is active, whose user is not disabled and is the token's subject. It
@@ -366,6 +377,7 @@ const artexUsername = "ARTEX"
 // Server so tests can run login without PostgreSQL.
 type sessionStore interface {
 	GetUserByUsername(username string) (*db.User, error)
+	GetUserByID(id int64) (*db.User, error)
 	CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*db.UserSession, error)
 	GetSession(id string) (*db.UserSession, error)
 	TouchSession(id string) (bool, error)
@@ -744,10 +756,7 @@ func (s *Server) applyPasswordVersion(n int64) {
 // check that a concurrent logout could fail. Without one (a handler called
 // directly) it checks the token itself.
 func (s *Server) approver(r *http.Request) string {
-	if p, ok := principalFrom(r.Context()); ok {
-		return p.Username
-	}
-	if p, _ := s.checkSession(extractToken(r)); p != nil {
+	if p, _ := s.requestPrincipal(r); p != nil {
 		return p.Username
 	}
 	return ""
@@ -819,16 +828,20 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt. The session is only ever
-// the bearer token (extractToken), so a foreign page cannot act with the
-// operator's session through a cookie the browser attaches on its own.
-func (s *Server) requireAuth(h http.Handler) http.Handler {
+// requireAuth wraps h with JWT validation. Only a request that mux serves with
+// a route registered perm.Public is let through without a session, so a path
+// under /api/auth/ that is not such a route (a new route nobody tagged, or a
+// wildcard pattern matching it) needs a token like any other. A nil mux has no
+// public routes. The session is only ever the bearer token (extractToken), so a
+// foreign page cannot act with the operator's session through a cookie the
+// browser attaches on its own.
+func (s *Server) requireAuth(mux *apiMux, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
-			h.ServeHTTP(w, r)
-			return
+		if mux != nil {
+			if _, pattern := mux.Handler(r); pattern != "" && mux.perms[pattern] == perm.Public {
+				h.ServeHTTP(w, r)
+				return
+			}
 		}
 		tok := extractToken(r)
 		if tok == "" {
@@ -1064,9 +1077,8 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/auth/change-password — changes the password of the request's own
-// user. Requires a valid token (this route is under /api/auth/* which
-// requireAuth exempts, so the token is validated here) AND the current
-// password.
+// user. Requires a valid session (the route is perm.Authenticated, so
+// requireAuth has checked it) AND the current password.
 //
 // The password version is global: it signs out every user, not only this one.
 // Only the ARTEX account has a password in this release.
@@ -1075,7 +1087,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	p, err := s.checkSession(extractToken(r))
+	p, err := s.requestPrincipal(r)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
@@ -1151,12 +1163,12 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/auth/logout — revokes the session of the request's token and
-// answers 204. requireAuth exempts /api/auth/*, so the token is checked here:
-// an invalid one gets 401. A token issued before session rows has no jti and
-// nothing to revoke; it gets 204 too and stays valid until it expires
-// (legacyTokenOK).
+// answers 204. The route is perm.Authenticated, so an invalid token gets 401
+// from requireAuth (the handler checks again when called without it). A token
+// issued before session rows has no jti and nothing to revoke; it gets 204 too
+// and stays valid until it expires (legacyTokenOK).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	p, err := s.checkSession(extractToken(r))
+	p, err := s.requestPrincipal(r)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
@@ -1175,6 +1187,40 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		s.sessCache.revoked(p.SessionID)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// GET /api/auth/me — who the request's session belongs to, read from the
+// users table (not from the token), so a renamed or disabled user is seen
+// within sessionRecheck. The password hash is never part of it.
+func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
+	p, err := s.requestPrincipal(r)
+	if err != nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	if p == nil {
+		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	store := s.sessionStore()
+	if store == nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	u, err := store.GetUserByID(p.UserID)
+	if err != nil {
+		logSessionStoreError("user lookup", err)
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	if u == nil || u.DisabledAt != nil {
+		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"id": u.ID, "username": u.Username, "display_name": u.DisplayName,
+		"email": u.Email, "source": u.Source, "is_break_glass": u.IsBreakGlass,
+	})
 }
 
 // passwordChangeWait records one authenticated change-password attempt against

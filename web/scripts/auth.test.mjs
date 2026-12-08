@@ -173,6 +173,27 @@ test("clearToken expires the cookie with the attributes setToken writes", () => 
   }
 });
 
+test("the current user comes from GET /api/auth/me with the bearer token, not from the token", async () => {
+  const me = {
+    id: 7,
+    username: "alice",
+    display_name: "Alice A.",
+    email: null,
+    source: "local",
+    is_break_glass: false,
+  };
+  const b = browser(() => ({ status: 200, body: JSON.stringify(me) }));
+  // The stored token says nothing a client could read as a name, and auth no longer decodes it.
+  assert.equal(b.auth.getCurrentUser, undefined);
+  assert.deepEqual(await b.api.me(), me);
+  assert.equal(b.requests.length, 1);
+  assert.equal(b.requests[0].url, "/api/auth/me");
+  assert.equal((b.requests[0].init?.method ?? "GET").toUpperCase(), "GET");
+  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  assert.equal(b.requests[0].init.credentials, "same-origin");
+  assert.equal(b.requests[0].init.redirect, "error");
+});
+
 // http() and every API call that used to call fetch itself.
 const callers = {
   "http()": (b) => b.http("/tasks"),
@@ -186,6 +207,7 @@ const callers = {
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),
   changePassword: (b) => b.api.changePassword("old", "new"),
+  me: (b) => b.api.me(),
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
 };
