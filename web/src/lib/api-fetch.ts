@@ -45,6 +45,8 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 //   - 401: the session is gone. clearSession() sends the browser to /login
 //     and the call throws. /auth/login is the exception: its 401 means bad
 //     credentials, so the caller gets the server message and the session stays.
+//     So is /auth/oidc/exchange: its 401 means the sign-in code is spent or
+//     expired, and there is no session to lose.
 //   - 403: throws ForbiddenError with the server's message.
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -59,9 +61,10 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     },
   });
   if (r.status === 401) {
-    // /auth/login answers 401 for bad credentials; every other 401 is an
-    // expired session. A wrong current password on change-password is a 403.
-    if (path === "/auth/login") {
+    // /auth/login answers 401 for bad credentials and /auth/oidc/exchange for a
+    // bad code; every other 401 is an expired session. A wrong current password
+    // on change-password is a 403.
+    if (path === "/auth/login" || path === "/auth/oidc/exchange") {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
     clearSession();

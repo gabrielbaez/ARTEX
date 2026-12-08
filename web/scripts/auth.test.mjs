@@ -58,9 +58,13 @@ const sources = {
 
 // browser loads the API client against a fake browser with a stored session.
 // respond(url, init) returns { status, body } for each request.
-function browser(respond, protocol = "https:") {
+function browser(respond, protocol = "https:", hash = "") {
   const storage = new Map([["artex_token", "synthetic-session"]]);
-  const window = { location: { protocol, href: "/tasks" } };
+  const replaced = [];
+  const window = {
+    location: { protocol, href: "/tasks", hash, pathname: "/login/", search: "" },
+    history: { replaceState: (...args) => replaced.push(args) },
+  };
   const document = { cookie: "artex_token=1" };
   const requests = [];
   const sseCalls = [];
@@ -122,6 +126,7 @@ function browser(respond, protocol = "https:") {
     window,
     document,
     requests,
+    replaced,
   };
 }
 
@@ -368,4 +373,63 @@ test("no other source file calls the network directly", () => {
     if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
+});
+
+// --- single sign-on: the fragment of /login/ and the handoff exchange ---
+
+const handoffCode = "k3J9x-Qe7Zs_0aBcDeFgHiJkLmNoPqRsTuVwXyZ1234";
+
+test("takeSsoResult reads a handoff code and removes the fragment from the address bar", () => {
+  const b = browser(() => assert.fail("no request expected"), "https:", `#handoff=${handoffCode}`);
+  assert.deepEqual({ ...b.auth.takeSsoResult() }, { handoff: handoffCode });
+  assert.deepEqual(b.replaced, [[null, "", "/login/"]]);
+});
+
+test("takeSsoResult reads the server's error codes and nothing else", () => {
+  for (const code of ["state", "provider", "token", "groups", "disabled", "rate_limited", "unavailable"]) {
+    const b = browser(() => assert.fail("no request expected"), "https:", `#sso_error=${code}`);
+    assert.deepEqual({ ...b.auth.takeSsoResult() }, { error: code });
+    assert.equal(b.replaced.length, 1);
+  }
+  for (const hash of [
+    "#sso_error=<script>alert(1)</script>",
+    "#sso_error=access_denied",
+    "#handoff=short",
+    `#handoff=${handoffCode}<b>`,
+    "#handoff=",
+    "#unrelated=1",
+  ]) {
+    const b = browser(() => assert.fail("no request expected"), "https:", hash);
+    assert.equal(b.auth.takeSsoResult(), null, hash);
+    assert.equal(b.replaced.length, 1, `${hash} stays in the address bar`);
+  }
+});
+
+test("takeSsoResult leaves a page with no fragment alone", () => {
+  const b = browser(() => assert.fail("no request expected"));
+  assert.equal(b.auth.takeSsoResult(), null);
+  assert.equal(b.replaced.length, 0);
+});
+
+test("oidcExchange posts the code and a 401 keeps the page and reports the server message", async () => {
+  const ok = browser(() => ({ status: 200, body: '{"token":"synthetic-sso-session"}' }));
+  assert.deepEqual({ ...(await ok.api.oidcExchange(handoffCode)) }, { token: "synthetic-sso-session" });
+  assert.equal(ok.requests[0].url, "/api/auth/oidc/exchange");
+  assert.equal(ok.requests[0].init.method, "POST");
+  assert.equal(JSON.parse(ok.requests[0].init.body).handoff, handoffCode);
+
+  const spent = browser(() => ({ status: 401, body: '{"error":"Invalid or expired sign-in"}' }));
+  const err = await spent.api.oidcExchange(handoffCode).then(
+    () => assert.fail("a spent code should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof spent.ApiError && err.status === 401, String(err));
+  assert.equal(err.message, "Invalid or expired sign-in");
+  assert.equal(spent.window.location.href, "/tasks", "the exchange 401 must not redirect to /login");
+  assert.equal(spent.storage.get("artex_token"), "synthetic-session");
+});
+
+test("authStatus passes the sign-in mode through", async () => {
+  const b = browser(() => ({ status: 200, body: '{"initialized":false,"mode":"oidc"}' }));
+  assert.deepEqual({ ...(await b.api.authStatus()) }, { initialized: false, mode: "oidc" });
 });

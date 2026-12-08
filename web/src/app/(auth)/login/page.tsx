@@ -17,12 +17,29 @@ import { auth } from "@/lib/auth";
 
 import { initialLoginPageState, loginPageReducer } from "./_state/login-page.reducer";
 
+// ssoErrorMessage is the fixed text for each error code the single sign-on
+// redirect can carry. The server never sends provider text, so there is none to show.
+function ssoErrorMessage(code: string): string {
+  switch (code) {
+    case "groups":
+      return t("Your account is not in a group that may use ARTEX. Ask your administrator.");
+    case "disabled":
+      return t("This account is disabled. Ask your administrator.");
+    case "rate_limited":
+      return t("Too many sign-in attempts. Wait a minute and try again.");
+    case "state":
+      return t("This sign-in expired or was started in another browser. Try again.");
+    default:
+      return t("Single sign-on failed. Try again, or ask your administrator.");
+  }
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [state, dispatch] = useReducer(loginPageReducer, initialLoginPageState);
   const { password, agreed } = state.form;
   const { open: termsOpen, readToEnd } = state.terms;
-  const { checking, submitting: loading, error } = state.status;
+  const { checking, submitting: loading, error, sso } = state.status;
   const termsBodyRef = useRef<HTMLDivElement>(null);
 
   // Scroll to the bottom of the terms (including when everything fits without scrolling) to unlock "Agree".
@@ -42,8 +59,13 @@ export default function LoginPage() {
   }, [termsOpen]);
 
   useEffect(() => {
+    // Read the single sign-on result first: it also takes the fragment out of the address bar.
+    const result = auth.takeSsoResult();
+    // A handoff is spent before the existing session is looked at: the sign-in the user just made replaces an
+    // older session in this browser, and the code is not left to expire unused.
+    const handoff = result && "handoff" in result ? result.handoff : null;
     // Already signed in — go straight to the main UI (static export has no middleware to do this redirect).
-    const token = auth.getToken();
+    const token = handoff ? null : auth.getToken();
     if (token) {
       // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
       // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
@@ -51,13 +73,30 @@ export default function LoginPage() {
       window.location.replace("/function/tasks");
       return;
     }
-    api
-      .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
-      })
-      .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") }))
-      .finally(() => dispatch({ type: "statusChecked" }));
+    void (async () => {
+      try {
+        if (handoff) {
+          try {
+            const { token: session } = await api.oidcExchange(handoff);
+            auth.setToken(session);
+            window.location.replace("/function/tasks");
+            return;
+          } catch {
+            dispatch({ type: "ssoErrorShown", error: ssoErrorMessage("state") });
+          }
+        } else if (result && "error" in result) {
+          dispatch({ type: "ssoErrorShown", error: ssoErrorMessage(result.error) });
+        }
+        const { initialized, mode } = await api.authStatus();
+        // With single sign-on active the ARTEX password is not set from the web, so there is no setup to run.
+        if (mode === "oidc") dispatch({ type: "ssoDetected" });
+        else if (!initialized) router.replace("/setup");
+      } catch {
+        dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") });
+      } finally {
+        dispatch({ type: "statusChecked" });
+      }
+    })();
   }, [router]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -76,6 +115,16 @@ export default function LoginPage() {
     } finally {
       dispatch({ type: "submitFinished" });
     }
+  }
+
+  // The whole page is a navigation: the server redirects to the provider and back, and the
+  // session token never passes through this address bar.
+  function startSso() {
+    if (!agreed) {
+      dispatch({ type: "validationFailed", error: t("Please read and agree to the Terms of Use first") });
+      return;
+    }
+    window.location.assign("/api/auth/oidc/login");
   }
 
   if (checking) {
@@ -116,26 +165,32 @@ export default function LoginPage() {
           <div className="space-y-4 text-center">
             <h2 className="text-2xl font-medium tracking-tight">{t("Sign in")}</h2>
             <p className="mx-auto max-w-xl text-muted-foreground">
-              {t("Welcome back — enter your password to continue using ARTEX")}
+              {sso
+                ? t("Sign in through your organization's single sign-on to continue using ARTEX")
+                : t("Welcome back — enter your password to continue using ARTEX")}
             </p>
           </div>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="username">{t("Username")}</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="password">{t("Password")}</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
-                placeholder={t("Enter your password")}
-                autoFocus
-                autoComplete="current-password"
-              />
-            </div>
+            {!sso && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="username">{t("Username")}</Label>
+                  <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="password">{t("Password")}</Label>
+                  <Input
+                    id="password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
+                    placeholder={t("Enter your password")}
+                    autoFocus
+                    autoComplete="current-password"
+                  />
+                </div>
+              </>
+            )}
             <div className="flex items-start gap-2">
               <Checkbox
                 id="agree-terms"
@@ -156,9 +211,15 @@ export default function LoginPage() {
               </Label>
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
-              {loading ? t("Signing in...") : t("Sign in")}
-            </Button>
+            {sso ? (
+              <Button type="button" className="w-full" disabled={!agreed} onClick={startSso}>
+                {t("Continue with single sign-on")}
+              </Button>
+            ) : (
+              <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
+                {loading ? t("Signing in...") : t("Sign in")}
+              </Button>
+            )}
           </form>
         </div>
       </div>
