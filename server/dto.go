@@ -66,6 +66,13 @@ type TaskDTO struct {
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	// Attribution (migration 9005). created_via: user | agent | trigger | legacy.
+	// created_by / last_started_by are null for automated work, legacy rows and a
+	// deleted user.
+	CreatedBy     *UserRefDTO `json:"created_by"`
+	CreatedVia    string      `json:"created_via"`
+	LastStartedBy *UserRefDTO `json:"last_started_by"`
+	LastStartedAt *string     `json:"last_started_at"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }

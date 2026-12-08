@@ -67,17 +67,24 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
-	llmMu                sync.RWMutex
+	TimeoutSeconds       int   `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int   `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
+	CoverageEnabled      bool  `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	FirstRunAt           int64 `json:"first_run_at,omitempty"`
+	DeadlineAt           int64 `json:"deadline_at,omitempty"`
+	// Attribution (migration 9005). CreatedByUserID (0 = no person) and CreatedVia
+	// are set when the task is built and never change; LastStarted* change under
+	// lifecycleMu and only through an explicit human start (ApplyTaskAdmissionBy).
+	CreatedByUserID     int64                  `json:"-"`
+	CreatedVia          string                 `json:"-"`
+	LastStartedByUserID int64                  `json:"-"`
+	LastStartedAt       int64                  `json:"-"` // unix seconds
+	Store               *pgdb.ExplorationStore `json:"-"`
+	Guard               *guard.Guard           `json:"-"`
+	TargetGuard         *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
+	notify              chan struct{}
+	lifecycleMu         sync.RWMutex
+	llmMu               sync.RWMutex
 	// planQuietMode is the planner quiet-mode switch (#86), editable mid-run.
 	// Atomic: UpdateTaskMetadata flips it while plannerLoop reads it.
 	planQuietMode atomic.Bool
@@ -119,6 +126,9 @@ type taskLifecycleState struct {
 	CompanyIDs    []int64
 	CategoryID    *int64
 	CategoryName  string
+
+	LastStartedByUserID int64
+	LastStartedAt       int64
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -146,6 +156,9 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
 		CategoryID:    cloneInt64Ptr(t.CategoryID),
 		CategoryName:  t.CategoryName,
+
+		LastStartedByUserID: t.LastStartedByUserID,
+		LastStartedAt:       t.LastStartedAt,
 	}
 }
 
@@ -170,6 +183,8 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.LastStartedByUserID = state.LastStartedByUserID
+	t.LastStartedAt = state.LastStartedAt
 	t.lifecycleMu.Unlock()
 }
 
@@ -181,6 +196,14 @@ type taskLLMState struct {
 	ChainRevision  int64
 	FailoverState  string
 	FailoverReason string
+}
+
+// derefInt64 is *p, or 0 for nil (the "no user" id of the attribution fields).
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 func cloneInt64Ptr(value *int64) *int64 {
@@ -1175,6 +1198,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		CreatedByUserID: derefInt64(pt.CreatedByUserID), CreatedVia: pt.CreatedVia,
+		LastStartedByUserID: derefInt64(pt.LastStartedByUserID), LastStartedAt: unixOrZero(pt.LastStartedAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
@@ -1522,6 +1547,15 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 // admission keeps its FIFO timestamp; a task that was explicitly paused and is
 // now re-queued receives a fresh tail position.
 func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
+	return m.ApplyTaskAdmissionBy(id, expectedStatus, status, queued, mode, preservePosition, nil)
+}
+
+// ApplyTaskAdmissionBy is ApplyTaskAdmission for an admission a person asked
+// for: startedBy is recorded as the task's last starter in the same UPDATE, at
+// request time, so a task that is queued keeps the person who asked for the
+// start. nil is an automated admission (queue promotion, reconcile, recovery):
+// last_started_* stay as they were.
+func (m *Manager) ApplyTaskAdmissionBy(id, expectedStatus, status string, queued bool, mode string, preservePosition bool, startedBy *int64) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1536,10 +1570,13 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		mode = ""
 	}
 
-	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	var queuedAt, completedAt, firstRunAt, deadlineAt, startedAt sql.NullTime
+	var startedByID sql.NullInt64
 	var committedMode string
 	err = m.pg.QueryRow(`UPDATE tasks
-	SET status=$2,
+	SET last_started_by_user_id=CASE WHEN $7::bigint IS NOT NULL THEN $7::bigint ELSE last_started_by_user_id END,
+	    last_started_at=CASE WHEN $7::bigint IS NOT NULL THEN now() ELSE last_started_at END,
+	    status=$2,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
 	        ELSE NULL
@@ -1575,8 +1612,8 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE end_reason
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at, last_started_by_user_id, last_started_at`, n, status, queued, mode, preservePosition, expectedStatus, startedBy).
+		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt, &startedByID, &startedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
@@ -1606,6 +1643,10 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 			state.DeadlineAt = 0
 			if deadlineAt.Valid {
 				state.DeadlineAt = deadlineAt.Time.Unix()
+			}
+			state.LastStartedByUserID, state.LastStartedAt = startedByID.Int64, 0
+			if startedAt.Valid {
+				state.LastStartedAt = startedAt.Time.Unix()
 			}
 		})
 	}

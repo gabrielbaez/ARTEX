@@ -366,7 +366,12 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			// Who owns the child: never the caller's request (the model writes it), but
+			// the creator of the calling task; a trigger's run is "trigger".
+			creatorID, createdVia := s.agentCreatedAttribution(ctx, callerID)
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
+				CreatedByUserID:      creatorID,
+				CreatedVia:           createdVia,
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
 				CompanyScopeByAgent:  true,
@@ -389,7 +394,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// Shared post-create flow: HTTP task creation (server.go createTask) reuses this same launchTask:
 			// seed + a visibly-in-background goal decomposition (round 0 / LLM steps / per-goal) + engine.Run.
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
-			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
+			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent, nil)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
 }

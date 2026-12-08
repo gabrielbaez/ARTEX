@@ -1398,16 +1398,29 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	// non-numeric id, or one no task is scoped to, returns an empty list.
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	// mine=1 keeps the tasks the caller created or last started. Without a
+	// session principal nothing is "mine".
+	var me *Principal
+	mine := r.URL.Query().Get("mine") == "1"
+	if mine {
+		me = s.humanActor(r)
+	}
 	dtos := make([]TaskDTO, 0, len(list))
+	kept := make([]*Task, 0, len(list))
 	for _, t := range list {
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
+			continue
+		}
+		if mine && !taskOfPrincipal(t, me) {
 			continue
 		}
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
 		dtos = append(dtos, dto)
+		kept = append(kept, t)
 	}
+	s.applyTaskAttribution(dtos, kept)
 	writeJSON(w, 200, map[string]any{"tasks": dtos})
 }
 
@@ -1476,7 +1489,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "action must be pause|resume|resume_planning")
 		return
 	}
-	result, err := s.applyTaskControl(t, req.Action)
+	result, err := s.applyTaskControlFor(t, req.Action, agent.AbortPausedByUser, s.humanActor(r))
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -1569,7 +1582,7 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "intent is not in a rerunnable state (only blocked/exhausted/stopped can be rerun)")
 		return
 	}
-	queued, err := s.admitTask(t, "resume")
+	queued, err := s.admitTaskBy(t, "resume", s.humanActor(r))
 	if err != nil {
 		if rollbackErr := restoreRerunIntent(t, before); rollbackErr != nil {
 			err = fmt.Errorf("%w; restore intent %d after admission failure: %v", err, iid, rollbackErr)
@@ -1613,7 +1626,7 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	}
 	queued := false
 	if n > 0 {
-		queued, err = s.admitTask(t, "resume")
+		queued, err = s.admitTaskBy(t, "resume", s.humanActor(r))
 		if err != nil {
 			rollbackErrors := make([]string, 0)
 			for _, intent := range before {
@@ -2087,6 +2100,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	by := s.humanActor(r)
+	creatorID, createdVia := createdAttribution(by)
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2096,6 +2111,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Credentials:     credentials,
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
+		CreatedByUserID: creatorID,
+		CreatedVia:      createdVia,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2117,8 +2134,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
-	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent, by)
+	dto := taskDTO(t, s.resolvedTaskStatus(t))
+	one := []TaskDTO{dto}
+	s.applyTaskAttribution(one, []*Task{t})
+	writeJSON(w, 201, one[0])
 }
 
 func (s *Server) validateTaskProfileIDs(ids []int64) error {
@@ -2348,6 +2368,9 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)
 	}
 	s.applyTaskMetrics(&dto, t, metrics)
+	one := []TaskDTO{dto}
+	s.applyTaskAttribution(one, []*Task{t})
+	dto = one[0]
 	// Best effort: only this task's blocker, not the whole relation table.
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	blocker, _ := s.m.PG().TaskArchiveBlocker(taskID)
@@ -4780,7 +4803,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mode, reply, err := s.startTaskChat(t, taskChatTurn{Message: req.Message, AgentMessage: agentMessage, Attachments: req.Attachments, Seg: req.Seg})
+	mode, reply, err := s.startTaskChat(t, taskChatTurn{Message: req.Message, AgentMessage: agentMessage, Attachments: req.Attachments, Seg: req.Seg, By: s.humanActor(r)})
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -4799,6 +4822,9 @@ type taskChatTurn struct {
 	AgentMessage string           // the text the agent receives (with mention snapshots); "" = Message
 	Attachments  []chatAttachment // files uploaded via method 1
 	Seg          *int             // target main-session segment; nil = newest segment
+	// By is the person who sent the message over HTTP; a goal the agent adds from
+	// it revives the task as theirs. nil (the chat bridge) revives it as automated.
+	By *Principal
 	// Done, when set, is called once an LLM turn has ended and the task is
 	// free for the next message, with the agent's final answer or the reason
 	// the turn ended without one. Rule mode does not call it: startTaskChat
@@ -4886,7 +4912,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 				s.engine.emitActivity(t, rec)
 			}
 			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
-			resume := func() { s.reviveTask(t) } // an operator turn in the chat adds a goal → resumes the task like the console; the admission guards still refuse a settling or budget-exhausted task
+			resume := func() { s.reviveTask(t, turn.By) } // an operator turn in the chat adds a goal → resumes the task like the console; the admission guards still refuse a settling or budget-exhausted task
 			// Splice the list of [absolute paths] of uploaded attachments into the message sent to the agent; it uses them to open files via Read/Bash.
 			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's target dir and the agent itself.
 			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
