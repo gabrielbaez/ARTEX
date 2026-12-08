@@ -2974,8 +2974,6 @@
   "Your account is not in the admin group the draft maps. Check the admin group name and that your Okta user is assigned to it.": "Tài khoản của bạn không thuộc nhóm quản trị mà bản nháp ánh xạ. Hãy kiểm tra tên nhóm quản trị và người dùng Okta của bạn đã được gán vào nhóm đó chưa.",
   "Your ARTEX session ended during the test": "Phiên ARTEX của bạn đã kết thúc trong lúc kiểm tra",
   "Sign in to ARTEX again as an admin, then start the test sign-in again.": "Hãy đăng nhập lại ARTEX với tư cách quản trị viên, rồi bắt đầu lại kiểm tra đăng nhập.",
-  "The test sign-in ended with an unknown result ({code})": "Kiểm tra đăng nhập kết thúc với kết quả không xác định ({code})",
-  "Start it again. If it keeps happening, look at the identity audit log.": "Hãy bắt đầu lại. Nếu vẫn xảy ra, hãy xem nhật ký kiểm toán danh tính.",
   "The provider answered": "Nhà cung cấp đã phản hồi",
   "The issuer was refused": "Nhà phát hành bị từ chối",
   "The provider's endpoints are missing or not https": "Các điểm cuối của nhà cung cấp bị thiếu hoặc không dùng https",
@@ -2993,5 +2991,7 @@
   "The draft changed since you loaded it. Review it and test it again.": "Bản nháp đã thay đổi kể từ khi bạn tải. Hãy xem lại và kiểm tra lại.",
   "The draft is not tested at its current revision. Run a test sign-in first.": "Bản nháp chưa được kiểm tra ở bản sửa đổi hiện tại. Hãy chạy kiểm tra đăng nhập trước.",
   "The draft was tested by another admin. Run your own test sign-in.": "Bản nháp đã được quản trị viên khác kiểm tra. Hãy tự chạy kiểm tra đăng nhập của bạn.",
-  "The draft could not be activated. Review it and try again.": "Không thể kích hoạt bản nháp. Hãy xem lại và thử lại."
+  "The draft could not be activated. Review it and try again.": "Không thể kích hoạt bản nháp. Hãy xem lại và thử lại.",
+  "The test sign-in result could not be read": "Không đọc được kết quả của lần đăng nhập thử",
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Hãy chạy lại đăng nhập thử. Nếu vẫn lỗi, hãy xem nhật ký kiểm toán danh tính."
 }

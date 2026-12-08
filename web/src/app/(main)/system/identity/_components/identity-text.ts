@@ -8,24 +8,7 @@ import type { ActivationBlock, ActivationConflict, TestLoginBlock } from "../_st
 export type OutcomeTone = "success" | "error";
 export type Outcome = { tone: OutcomeTone; title: string; next: string };
 
-/**
- * The codes the callback of a test sign-in puts in /system/identity/?test=<code> (server/oidc_draft.go): "ok",
- * the sign-in error codes, and the ones only a test has.
- */
-export const TEST_LOGIN_CODES = [
-  "ok",
-  "state",
-  "provider",
-  "token",
-  "unavailable",
-  "rate_limited",
-  "stale",
-  "groups",
-  "not_admin",
-  "session",
-] as const;
-
-/** What a test sign-in's return code means, and what to do next. An unknown code shows a generic message with the code. */
+/** What a test sign-in's return code means, and what to do next. An unknown code shows a generic message, never the code. */
 export function testLoginOutcome(code: string): Outcome {
   switch (code) {
     case "ok":
@@ -103,10 +86,11 @@ export function testLoginOutcome(code: string): Outcome {
         next: t("Sign in to ARTEX again as an admin, then start the test sign-in again."),
       };
   }
+  // Also "unreadable" (shownTestOutcome): the code is not echoed, it came from the address bar.
   return {
     tone: "error",
-    title: t("The test sign-in ended with an unknown result ({code})", { code }),
-    next: t("Start it again. If it keeps happening, look at the identity audit log."),
+    title: t("The test sign-in result could not be read"),
+    next: t("Start the test sign-in again. If it keeps happening, look at the identity audit log."),
   };
 }
 
@@ -173,5 +157,19 @@ export function activationConflictText(conflict: ActivationConflict): string {
       return t("The draft was tested by another admin. Run your own test sign-in.");
     case "unknown":
       return t("The draft could not be activated. Review it and try again.");
+  }
+}
+
+/**
+ * The address of a test sign-in as a full URL when it is https, else null: the server only accepts https endpoints, so
+ * nothing else (javascript:, data:, http:) is ever navigated to. `base` resolves a relative address; `allowHttp` is
+ * for the mock, which answers with a local address.
+ */
+export function redirectTarget(raw: string, base: string, allowHttp: boolean): string | null {
+  try {
+    const url = new URL(raw, base);
+    return url.protocol === "https:" || (allowHttp && url.protocol === "http:") ? url.href : null;
+  } catch {
+    return null;
   }
 }

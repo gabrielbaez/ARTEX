@@ -2974,8 +2974,6 @@
   "Your account is not in the admin group the draft maps. Check the admin group name and that your Okta user is assigned to it.": "Sua conta não está no grupo de administradores que o rascunho mapeia. Verifique o nome do grupo de administradores e se seu usuário Okta está atribuído a ele.",
   "Your ARTEX session ended during the test": "Sua sessão do ARTEX terminou durante o teste",
   "Sign in to ARTEX again as an admin, then start the test sign-in again.": "Faça login no ARTEX novamente como administrador e inicie o teste de login de novo.",
-  "The test sign-in ended with an unknown result ({code})": "O teste de login terminou com um resultado desconhecido ({code})",
-  "Start it again. If it keeps happening, look at the identity audit log.": "Inicie-o novamente. Se continuar acontecendo, consulte o log de auditoria de identidade.",
   "The provider answered": "O provedor respondeu",
   "The issuer was refused": "O emissor foi recusado",
   "The provider's endpoints are missing or not https": "Os endpoints do provedor estão ausentes ou não usam https",
@@ -2993,5 +2991,7 @@
   "The draft changed since you loaded it. Review it and test it again.": "O rascunho mudou desde que você o carregou. Revise-o e teste-o novamente.",
   "The draft is not tested at its current revision. Run a test sign-in first.": "O rascunho não foi testado em sua revisão atual. Execute primeiro um teste de login.",
   "The draft was tested by another admin. Run your own test sign-in.": "O rascunho foi testado por outro administrador. Execute o seu próprio teste de login.",
-  "The draft could not be activated. Review it and try again.": "Não foi possível ativar o rascunho. Revise-o e tente novamente."
+  "The draft could not be activated. Review it and try again.": "Não foi possível ativar o rascunho. Revise-o e tente novamente.",
+  "The test sign-in result could not be read": "Não foi possível ler o resultado do teste de login",
+  "Start the test sign-in again. If it keeps happening, look at the identity audit log.": "Inicie o teste de login novamente. Se continuar, consulte o log de auditoria de identidade."
 }

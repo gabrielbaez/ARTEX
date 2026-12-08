@@ -1051,14 +1051,22 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
 // The state survives the full-page reload of a test sign-in (sessionStorage), as the server's would.
 const MOCK_ADMIN_ID = 1;
 const MOCK_IDENTITY_KEY = "artex-mock-identity";
-const mockIdentityState: { config: IdentityConfig; revision: number } = (() => {
+type MockIdentityState = { config: IdentityConfig; revision: number };
+let mockIdentityCache: MockIdentityState | null = null;
+
+// The state is made on the first identity request, not when this module loads: nothing here runs with the mock off.
+function mockIdentityState(): MockIdentityState {
+  if (mockIdentityCache) return mockIdentityCache;
   try {
     const saved = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(MOCK_IDENTITY_KEY);
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      mockIdentityCache = JSON.parse(saved) as MockIdentityState;
+      return mockIdentityCache;
+    }
   } catch {
     // Storage blocked or unreadable: start fresh.
   }
-  return {
+  mockIdentityCache = {
     config: {
       mode: "local",
       active: null,
@@ -1067,7 +1075,8 @@ const mockIdentityState: { config: IdentityConfig; revision: number } = (() => {
     },
     revision: 0,
   };
-})();
+  return mockIdentityCache;
+}
 
 function mockIdentityFail(status: number, error: string, body: Record<string, string> = {}): never {
   throw new ApiError(error, status, body);
@@ -1078,7 +1087,7 @@ function mockIdentity(m: string, path: string, b: Record<string, unknown>): unkn
     return mockIdentityRoute(m, path, b);
   } finally {
     try {
-      sessionStorage.setItem(MOCK_IDENTITY_KEY, JSON.stringify(mockIdentityState));
+      sessionStorage.setItem(MOCK_IDENTITY_KEY, JSON.stringify(mockIdentityState()));
     } catch {
       // Storage blocked: the state lasts until the next reload.
     }
@@ -1086,13 +1095,14 @@ function mockIdentity(m: string, path: string, b: Record<string, unknown>): unkn
 }
 
 function mockIdentityRoute(m: string, path: string, b: Record<string, unknown>): unknown {
-  const cfg = mockIdentityState.config;
+  const state = mockIdentityState();
+  const cfg = state.config;
   const draft = cfg.draft;
   if (path === "/admin/identity" && m === "GET") return structuredClone(cfg);
   if (path === "/admin/identity/draft" && m === "PUT") {
     const text = (key: string) => String(b[key] ?? "").trim();
     // An admin group of "conflict" plays another admin who saved first: the revision moves under the caller.
-    if (draft && text("admin_group") === "conflict") draft.revision = ++mockIdentityState.revision;
+    if (draft && text("admin_group") === "conflict") draft.revision = ++state.revision;
     if (Number(b.revision) !== (draft ? draft.revision : 0)) {
       mockIdentityFail(409, "The draft changed since you loaded it; reload it and try again", { reason: "stale" });
     }
@@ -1148,7 +1158,7 @@ function mockIdentityRoute(m: string, path: string, b: Record<string, unknown>):
       approver_group: text("approver_group"),
       session_ttl_seconds: session,
       idle_ttl_seconds: idle,
-      revision: ++mockIdentityState.revision,
+      revision: ++state.revision,
       tested_revision: null,
       tested_by_user_id: null,
       tested: false,
