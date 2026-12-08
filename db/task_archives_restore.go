@@ -332,7 +332,13 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,
  deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,
- created_at=archived.created_at,updated_at=archived.updated_at
+ created_at=archived.created_at,updated_at=archived.updated_at,
+ -- Attribution: an archive written before migration 9005 has no such keys, so the
+ -- row keeps what it has; a user deleted since the archive was made is NULL.
+ created_by_user_id=CASE WHEN EXISTS (SELECT 1 FROM users WHERE id=archived.created_by_user_id) THEN archived.created_by_user_id ELSE current.created_by_user_id END,
+ created_via=COALESCE(archived.created_via,current.created_via),
+ last_started_by_user_id=CASE WHEN EXISTS (SELECT 1 FROM users WHERE id=archived.last_started_by_user_id) THEN archived.last_started_by_user_id ELSE current.last_started_by_user_id END,
+ last_started_at=COALESCE(archived.last_started_at,current.last_started_at)
 FROM json_populate_record(NULL::tasks,$2::json) archived
 WHERE current.id=$1 AND archived.id=$1`, taskID, string(raw), remaining)
 	return err

@@ -80,8 +80,10 @@ func TestUsersMigrationFreshInstall(t *testing.T) {
 // any letter case) unchanged.
 func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 	dsn, d := openScratch(t, "users_upgrade")
-	// Simulate a database from before 0029 that already has a password.
-	if _, err := d.Exec(`DROP TABLE identity_audit_log, role_bindings, identity_providers, user_sessions, user_identities, users`); err != nil {
+	// Simulate a database from before 0029 that already has a password. CASCADE
+	// also drops the references tasks.created_by_user_id / last_started_by_user_id
+	// (migration 9005) hold on users, as they did not exist before it either.
+	if _, err := d.Exec(`DROP TABLE identity_audit_log, role_bindings, identity_providers, user_sessions, user_identities, users CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	const hash = "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu"

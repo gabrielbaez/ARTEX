@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 	"time"
@@ -587,5 +588,170 @@ func TestFailTaskArchiveJobKeepsCommittedState(t *testing.T) {
 		if item.State != c.want || (c.want == ArchiveFailed) != (item.Error == "late failure") {
 			t.Fatalf("failing a job in state %s: state=%s error=%q, want state %s", c.state, item.State, item.Error, c.want)
 		}
+	}
+}
+
+func attributionUser(t *testing.T, d *DB, name string) int64 {
+	t.Helper()
+	u, err := d.CreateUser(NewUser{Username: fmt.Sprintf("%s-%d", name, time.Now().UnixNano())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM users WHERE id=$1`, u.ID) })
+	return u.ID
+}
+
+func attributionOf(t *testing.T, d *DB, taskID int64) (creator *int64, via string, starter *int64, startedAt *time.Time) {
+	t.Helper()
+	if err := d.QueryRow(`SELECT created_by_user_id, created_via, last_started_by_user_id, last_started_at FROM tasks WHERE id=$1`, taskID).
+		Scan(&creator, &via, &starter, &startedAt); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func eqID(a *int64, b int64) bool { return a != nil && *a == b }
+
+// A task keeps the creator and channel it was created with; a task created
+// without a caller is "legacy" with no person, never a guess. Deleting the user
+// leaves the task and clears the reference.
+func TestTaskCreatorColumns(t *testing.T) {
+	d := openTargetDB(t)
+	alice := attributionUser(t, d, "creator")
+	for _, via := range []string{TaskCreatedViaUser, TaskCreatedViaAgent, TaskCreatedViaTrigger} {
+		task := targetTask(t, d, TaskCreateOptions{CreatedByUserID: &alice, CreatedVia: via})
+		got, err := d.GetTask(task.ID)
+		if err != nil || got == nil || got.CreatedVia != via || !eqID(got.CreatedByUserID, alice) {
+			t.Fatalf("created_via %q: task = %+v, %v; want creator %d", via, got, err, alice)
+		}
+		if got.LastStartedByUserID != nil || got.LastStartedAt != nil {
+			t.Fatalf("a task nobody started has a starter: %+v", got)
+		}
+	}
+	unknown := targetTask(t, d, TaskCreateOptions{})
+	if creator, via, _, _ := attributionOf(t, d, unknown.ID); creator != nil || via != TaskCreatedViaLegacy {
+		t.Fatalf("task without a caller = creator %v via %q, want none and legacy", creator, via)
+	}
+	if _, err := d.Exec(`UPDATE tasks SET created_via='nobody' WHERE id=$1`, unknown.ID); err == nil {
+		t.Fatal("created_via accepted a value outside the vocabulary")
+	}
+
+	// Migration 9005 can run again over its own result (a rerun after a partial
+	// failure, or a replica applying it concurrently) and keeps the references.
+	sqlText, err := fs.ReadFile(migrationsFS(), "9005_attribution.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(string(sqlText)); err != nil {
+		t.Fatalf("9005 rerun: %v", err)
+	}
+
+	bob := attributionUser(t, d, "gone")
+	owned := targetTask(t, d, TaskCreateOptions{CreatedByUserID: &bob, CreatedVia: TaskCreatedViaUser})
+	if _, err := d.Exec(`DELETE FROM users WHERE id=$1`, bob); err != nil {
+		t.Fatal(err)
+	}
+	if creator, via, _, _ := attributionOf(t, d, owned.ID); creator != nil || via != TaskCreatedViaUser {
+		t.Fatalf("after the user is deleted: creator %v via %q, want the task kept with no creator and via user", creator, via)
+	}
+}
+
+func TestUserBriefsOneQuery(t *testing.T) {
+	d := openTargetDB(t)
+	a, b := attributionUser(t, d, "brief-a"), attributionUser(t, d, "brief-b")
+	got, err := d.UserBriefs([]int64{a, b, a, 999999999})
+	if err != nil || len(got) != 2 || got[a].ID != a || got[b].Username == "" {
+		t.Fatalf("UserBriefs = %+v, %v; want the two existing users and no entry for the missing id", got, err)
+	}
+	if got, err := d.UserBriefs(nil); err != nil || len(got) != 0 {
+		t.Fatalf("UserBriefs(nil) = %+v, %v", got, err)
+	}
+}
+
+// restoreAttribution archives and restores the task with the given tasks-row
+// edit applied to the snapshot, and returns the stub-side result.
+func restoreAttribution(t *testing.T, d *DB, taskID int64, editRow func(map[string]any)) {
+	t.Helper()
+	archiveID, snapshot, llmRecords := archiveTargetTask(t, d, taskID)
+	var rows []map[string]any
+	if err := json.Unmarshal(snapshot.Tables["tasks"], &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("snapshot tasks table = %s, %v", snapshot.Tables["tasks"], err)
+	}
+	if editRow != nil {
+		editRow(rows[0])
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot.Tables["tasks"] = raw
+	}
+	if _, err := d.QueueTaskArchiveRestore(archiveID); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.State != Restoring {
+		t.Fatalf("restore claim = %+v, %v", claimed, err)
+	}
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(archiveID, snapshot, 0, bytes.NewReader(llmRecords.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchiveRestore(archiveID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The archive carries the attribution: it comes back from the snapshot even if
+// the live row was changed meanwhile.
+func TestArchiveRoundTripKeepsAttribution(t *testing.T) {
+	d := openTargetDB(t)
+	creator, starter := attributionUser(t, d, "rt-creator"), attributionUser(t, d, "rt-starter")
+	task := targetTask(t, d, TaskCreateOptions{CreatedByUserID: &creator, CreatedVia: TaskCreatedViaUser})
+	startedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	if _, err := d.Exec(`UPDATE tasks SET last_started_by_user_id=$2, last_started_at=$3 WHERE id=$1`, task.ID, starter, startedAt); err != nil {
+		t.Fatal(err)
+	}
+	// Edit the stub after the snapshot is taken: the restore must put back what the
+	// archive held, not what the stub holds.
+	restoreAttribution(t, d, task.ID, func(map[string]any) {
+		if _, err := d.Exec(`UPDATE tasks SET created_by_user_id=NULL, created_via='legacy', last_started_by_user_id=NULL, last_started_at=NULL WHERE id=$1`, task.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	c, via, s, at := attributionOf(t, d, task.ID)
+	if !eqID(c, creator) || via != TaskCreatedViaUser || !eqID(s, starter) || at == nil || !at.Equal(startedAt) {
+		t.Fatalf("restored attribution = creator %v via %q starter %v at %v; want creator %d, user, starter %d at %s", c, via, s, at, creator, starter, startedAt)
+	}
+}
+
+// An archive written before migration 9005 has none of the four keys: the
+// restore leaves the row as it is (here a recorded creator) instead of blanking it.
+func TestArchiveWithoutAttributionKeepsTheRow(t *testing.T) {
+	d := openTargetDB(t)
+	creator := attributionUser(t, d, "old-creator")
+	task := targetTask(t, d, TaskCreateOptions{CreatedByUserID: &creator, CreatedVia: TaskCreatedViaUser})
+	restoreAttribution(t, d, task.ID, func(row map[string]any) {
+		for _, k := range []string{"created_by_user_id", "created_via", "last_started_by_user_id", "last_started_at"} {
+			delete(row, k)
+		}
+	})
+	if c, via, _, _ := attributionOf(t, d, task.ID); !eqID(c, creator) || via != TaskCreatedViaUser {
+		t.Fatalf("restore of a pre-9005 archive = creator %v via %q, want it unchanged", c, via)
+	}
+}
+
+// A user deleted while the task was archived is not restored as a dangling id.
+func TestArchiveRestoreDropsDeletedUsers(t *testing.T) {
+	d := openTargetDB(t)
+	creator, starter := attributionUser(t, d, "kept"), attributionUser(t, d, "deleted")
+	task := targetTask(t, d, TaskCreateOptions{CreatedByUserID: &creator, CreatedVia: TaskCreatedViaUser})
+	if _, err := d.Exec(`UPDATE tasks SET last_started_by_user_id=$2, last_started_at=now() WHERE id=$1`, task.ID, starter); err != nil {
+		t.Fatal(err)
+	}
+	restoreAttribution(t, d, task.ID, func(map[string]any) {
+		if _, err := d.Exec(`DELETE FROM users WHERE id=$1`, starter); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if c, via, s, _ := attributionOf(t, d, task.ID); !eqID(c, creator) || via != TaskCreatedViaUser || s != nil {
+		t.Fatalf("restore after a user was deleted = creator %v via %q starter %v; want the creator kept and no starter", c, via, s)
 	}
 }

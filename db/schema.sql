@@ -582,6 +582,12 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_quiet_mode BOOLEAN NOT NULL DEFA
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate_opt_out BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
+-- Attribution (fork migration 9005 adds the foreign keys and the created_via check; users
+-- does not exist yet here). Kept in this file as well because CreateTask writes them on every open.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_via TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_started_by_user_id BIGINT;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_started_at TIMESTAMPTZ;
 -- Concurrency-limit hold state; backfills old databases. true=queued due to the concurrency limit, auto-starts when a slot frees up.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
 -- Asset coverage feature switch; backfills old databases. true (default)=compute/show test coverage, auto-accumulate test scope,
