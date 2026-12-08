@@ -58,6 +58,7 @@ import {
 } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useDecideGate } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -108,6 +109,8 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
 const TAB_KEYS = TABS.map((item) => item.key);
 
 export default function AssetsPage() {
+  // Creating, deleting or widening a company decides what workers may reach: approvers only.
+  const { canDecide, title: decideTitle } = useDecideGate();
   // The sidebar's company switcher narrows the data tabs to that company.
   const companyId = useActiveCompanyID();
   const [urlTab, setUrlTab] = useQueryState("tab", "company", TAB_KEYS);
@@ -374,6 +377,8 @@ export default function AssetsPage() {
                             variant="ghost"
                             size="icon"
                             className="size-7 text-muted-foreground hover:text-destructive"
+                            disabled={!canDecide}
+                            title={decideTitle}
                             onClick={() => {
                               dispatch({ type: "companyDeleteRequested", company: c });
                             }}
@@ -968,6 +973,7 @@ function savedScopeText(company: Company): string {
 
 // Creating a company uses the same right-side drawer as tasks and LLM editing.
 function CompanyDialog({ onSaved }: { onSaved: () => void }) {
+  const { canDecide, title: decideTitle } = useDecideGate();
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState("");
   const [scopeText, setScopeText] = React.useState("");
@@ -1011,7 +1017,7 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
-        <Button size="sm">
+        <Button size="sm" disabled={!canDecide} title={decideTitle}>
           <BuildingIcon data-icon="inline-start" /> {t("Add company")}
         </Button>
       </SheetTrigger>
@@ -1053,6 +1059,7 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
 
 // Edit (overwrite) asset scope dialog
 function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
+  const { canDecide, title: decideTitle } = useDecideGate();
   const [open, setOpen] = React.useState(false);
   const [scopeText, setScopeText] = React.useState("");
   const [reason, setReason] = React.useState("");
@@ -1093,7 +1100,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7">
+        <Button variant="outline" size="sm" className="h-7" disabled={!canDecide} title={decideTitle}>
           {t("Edit")}
         </Button>
       </DialogTrigger>
@@ -1138,6 +1145,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
 
 // Append asset scope dialog
 function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
+  const { canDecide, title: decideTitle } = useDecideGate();
   const [open, setOpen] = React.useState(false);
   const [scopeText, setScopeText] = React.useState("");
   const [reason, setReason] = React.useState("");
@@ -1178,7 +1186,7 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7">
+        <Button variant="outline" size="sm" className="h-7" disabled={!canDecide} title={decideTitle}>
           {t("Append")}
         </Button>
       </DialogTrigger>
