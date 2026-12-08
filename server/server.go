@@ -91,6 +91,9 @@ type Server struct {
 	// oidc holds the single sign-on state: sign-in transactions, one-time
 	// handoff codes and the cached provider (oidc.go).
 	oidc oidcState
+	// bridgeSSONote makes the chat bridge log once that it refuses while
+	// single sign-on is active (bridgeSSOBlocked).
+	bridgeSSONote sync.Once
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in

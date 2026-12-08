@@ -180,6 +180,15 @@ operators:
 A role change reaches an open session within two seconds, and at once for the user's
 next sign-in.
 
+While a provider is active the Telegram chat bot only reads: it does not
+decide approvals, control tasks or start chats, because it acts as the bot, not as a
+signed-in user. Its reply says so, and the server logs it once. Without single
+sign-on it works as before.
+
+The browser extension uploads with `POST /api/traffic/ingest`, which needs an admin
+token for now (personal access tokens do not exist yet). Its pasted token would be an
+admin bearer, so the extension is unsupported while single sign-on is active.
+
 Provider settings for the identity provider's side (Okta): an application of type
 **Web**, grant **Authorization Code** with PKCE, sign-in redirect URI
 `<public URL>/api/auth/oidc/callback` (the same value as `redirect_url`), and a

@@ -69,6 +69,10 @@ func (s *Server) chatBridgeApprovalTick(ctx context.Context, kind string) {
 		return // off, not configured, or unreadable: the poller reports it
 	}
 	s.closeChatBridgeApprovals(ctx, kind, tr, cfg)
+	// A button that only refuses is not pushed.
+	if _, blocked := s.bridgeSSOBlocked(); blocked {
+		return
+	}
 	s.pushChatBridgeApprovals(ctx, kind, tr, cfg, b)
 }
 
@@ -144,6 +148,11 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 
 // bridgeApprovalPress handles a press on Allow or Block.
 func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request) chatbridge.CallbackReply {
+	// Before the button is spent: a refused press leaves it working for when
+	// single sign-on is off again.
+	if reply, blocked := s.bridgeSSOBlocked(); blocked {
+		return chatbridge.CallbackReply{Toast: reply}
+	}
 	tag := chatBridgeLogTag(req.Kind)
 	nonce, allow, ok := parseApprovalData(req.Args)
 	if !ok || s.m.interceptor == nil {

@@ -54,6 +54,35 @@ func (s *Server) chatBridgeHandlers(kind string) chatBridgeHandlerSet {
 	return chatBridgeHandlerSet{Commands: cmds, Text: s.bridgeText, Callback: s.bridgeApprovalPress}
 }
 
+// While single sign-on is active a chat user is nobody ARTEX knows: the chat
+// app's user id has no role, so the bridge cannot tell an approver from a
+// reader and must not do what only a role may. The commands and presses that
+// decide a request, control a task or start a chat answer bridgeSSOReply and
+// change nothing; the commands that only read keep working. Local mode, where
+// the allowlist of the bridge is the access control, is unchanged.
+const (
+	bridgeSSOReply        = "Disabled while single sign-on is active. Use ARTEX in the browser."
+	bridgeSSOUnknownReply = "Could not check whether single sign-on is active. Try again."
+)
+
+// bridgeSSOBlocked reports whether the bridge must refuse something that
+// changes state, and the reply to send. A mode that cannot be read refuses
+// too: an error is never taken for "not active" (ssoActive). The first refusal
+// of a process is logged.
+func (s *Server) bridgeSSOBlocked() (reply string, blocked bool) {
+	on, err := s.ssoActive()
+	switch {
+	case err != nil:
+		return bridgeSSOUnknownReply, true
+	case !on:
+		return "", false
+	}
+	s.bridgeSSONote.Do(func() {
+		log.Printf("[chatbridge] single sign-on is active: the chat bridges no longer decide approvals, control tasks or start chats; they only read")
+	})
+	return bridgeSSOReply, true
+}
+
 const bridgeNoTaskReply = "No task selected. Send /tasks to see the tasks, then /task <id>. After that, messages without a slash go to that task's main agent."
 
 // bridgeTaskFor resolves the task a command acts on: the id in arg, or the
@@ -162,6 +191,9 @@ func (s *Server) bridgeResume(ctx context.Context, req chatbridge.Request) strin
 }
 
 func (s *Server) bridgeControl(ctx context.Context, req chatbridge.Request, action string) string {
+	if reply, blocked := s.bridgeSSOBlocked(); blocked {
+		return reply
+	}
 	t, reply := s.bridgeTaskFor(ctx, req, req.Args)
 	if t == nil {
 		return reply
@@ -222,6 +254,9 @@ func (s *Server) bridgeFindings(ctx context.Context, req chatbridge.Request) str
 // bridgeText sends a message without a slash to the main agent of the chat's
 // task. The answer comes later; it is relayed by bridgeRelayAnswer.
 func (s *Server) bridgeText(ctx context.Context, req chatbridge.Request) string {
+	if reply, blocked := s.bridgeSSOBlocked(); blocked {
+		return reply
+	}
 	t, reply := s.bridgeTaskFor(ctx, req, "")
 	if t == nil {
 		return reply
