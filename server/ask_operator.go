@@ -62,7 +62,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 				return actool.Errorf("Error: ask_operator can only be used inside a worker intent run"), nil
 			}
 			taskID := fmt.Sprintf("%d", ri.TaskID)
-			t := s.m.ResolveTask(taskID)
+			t, _ := s.m.Task(taskID)
 			if t == nil {
 				return actool.Errorf("Error: task not found"), nil
 			}

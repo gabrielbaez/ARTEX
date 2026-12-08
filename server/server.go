@@ -671,8 +671,9 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.cfgMu.Unlock()
 	s.invalidateTaskAgents()
 
-	// wake the active task so a task created while idle starts exploring.
-	if t := s.m.ActiveTask(); t != nil {
+	// A task created or parked while no provider was configured is waiting for one:
+	// wake every task so each of them re-checks its provider chain.
+	for _, t := range s.m.List() {
 		t.Notify()
 	}
 	return nil
@@ -956,7 +957,6 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
-	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
 	s.handle(mux, "GET /api/llm", perm.Admin, s.getLLM)
 	s.handle(mux, "POST /api/llm", perm.Admin, s.setLLM)
@@ -1264,7 +1264,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
-	out["engine_mode"] = "idle"              // spec enum; overridden below when a task is active
+	out["engine_mode"] = "idle"              // spec enum; overridden below when ?task= names a task
 	out["llm_configured"] = s.engine.Ready() // is an LLM provider installed at all
 	if tr := s.m.Traffic(); tr != nil {
 		c, _ := tr.Count()
@@ -1280,16 +1280,15 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		out["asset_counts"] = counts
 	}
 
-	// resolve the task: explicit ?task=<id> binds to that task (so a detail view
-	// never silently follows a globally-changed active task); empty = active.
+	// Without ?task= this is the global view: only the fields above. A named task
+	// adds its own; there is no remembered "active" task to fall back to.
 	taskParam := r.URL.Query().Get("task")
-	t := s.m.ResolveTask(taskParam)
-	if t == nil {
-		if taskParam != "" && taskParam != "active" {
-			writeErr(w, 404, "task not found")
-			return
-		}
-		writeJSON(w, 200, out) // no task selected: only global fields
+	if taskParam == "" {
+		writeJSON(w, 200, out)
+		return
+	}
+	t, ok := s.namedTask(w, taskParam)
+	if !ok {
 		return
 	}
 	out["llm_configured"] = s.engine.ReadyFor(t)
@@ -1347,11 +1346,48 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
-	active := ""
-	if t := s.m.ActiveTask(); t != nil {
-		active = t.ID
+// There is no process-wide "active task": a request that needs a task names it
+// (?task=<id>, or a path id). The server never falls back to a remembered
+// selection, so one user's view cannot change what another user's request
+// answers about. These are the fixed error bodies for a missing or unknown task.
+const (
+	errTaskRequired = "task is required"
+	errTaskNotFound = "task not found"
+)
+
+// namedTask resolves the task id a request names. An empty id is a 400, an
+// unknown one a 404; both write the response and return ok=false.
+func (s *Server) namedTask(w http.ResponseWriter, id string) (*Task, bool) {
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, errTaskRequired)
+		return nil, false
 	}
+	t, ok := s.m.Task(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, errTaskNotFound)
+		return nil, false
+	}
+	return t, true
+}
+
+// recentActivityAll answers GET /api/exploration/activity without ?task=: the
+// newest activity across all tasks (limit 30 by default), newest first. cursor is
+// 0: a global feed has no per-task sequence to resume from.
+func (s *Server) recentActivityAll(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.m.PG().ActivityRecentAll(atoiDefault(r.URL.Query().Get("limit"), 30))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(rows), "cursor": 0})
+}
+
+// queryTask is namedTask for ?task=<id>.
+func (s *Server) queryTask(w http.ResponseWriter, r *http.Request) (*Task, bool) {
+	return s.namedTask(w, r.URL.Query().Get("task"))
+}
+
+func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	list := s.m.List()
 	metrics, err := s.m.PG().TaskListMetricsAll()
 	if err != nil {
@@ -1372,7 +1408,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
 		dtos = append(dtos, dto)
 	}
-	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
+	writeJSON(w, 200, map[string]any{"tasks": dtos})
 }
 
 // applyTaskMetrics fills the aggregate DTO fields (tokens, goal progress,
@@ -1419,51 +1455,6 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 	default:
 		return "created"
 	}
-}
-
-func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if !s.m.SetActive(req.ID) {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if t, ok := s.m.Task(req.ID); ok {
-		s.resumeSelectedTask(t)
-	}
-	writeJSON(w, 200, map[string]any{"active": req.ID})
-}
-
-// resumeSelectedTask resumes the engine for the opened task. Selecting a task is
-// a view action: queued (the concurrency cap holds, reconcile fills freed slots),
-// paused and terminal tasks are only viewed, never started or revived. The checks
-// run under concMu like every other admission, so a concurrent delete, pause or
-// queueing cannot interleave. A task reaching Run here was admitted earlier;
-// selection only restarts its loops (a start refused earlier, e.g. sandbox runner
-// down). An already started task only gets a planner nudge: Run would probe the
-// sandbox runner on every click, and a failed probe pauses a running task.
-// A first start may probe the runner for up to 5 s while concMu is held, as
-// startAdmittedTask does, so a slow runner briefly delays other admissions.
-func (s *Server) resumeSelectedTask(t *Task) {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	if current, ok := s.m.Task(t.ID); !ok || current != t || !s.engine.beginTaskOperation(t.ID) {
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-	if lifecycle := t.lifecycleSnapshot(); lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
-		return
-	}
-	if s.engine.Started(t.ID) {
-		t.Notify()
-		return
-	}
-	s.engine.Run(s.ctx, t)
 }
 
 // control pauses/resumes a task's autonomous execution (planner + workers);
@@ -2542,9 +2533,8 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) frontier(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeJSON(w, 200, []any{})
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	fr, _ := t.Store.Frontier(atoiDefault(r.URL.Query().Get("limit"), 100))
@@ -2585,9 +2575,8 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": out, "total": total, "page": page, "page_size": limit})
 		return
 	}
-	t := s.m.ResolveTask(taskParam)
-	if t == nil {
-		writeJSON(w, 200, []any{})
+	t, ok := s.namedTask(w, taskParam)
+	if !ok {
 		return
 	}
 	f, err := t.Store.ListByKind(db.KindFinding, 200)
@@ -2718,7 +2707,7 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	assets := s.resolveAssetIDs(f.AssetIDs)
 	dto := findingFromDB(f, assets)
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
-		contextTask := s.m.ResolveTask(contextTaskID)
+		contextTask, _ := s.m.Task(contextTaskID)
 		if contextTask == nil {
 			writeErr(w, 404, "context task not found")
 			return
@@ -2881,7 +2870,7 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, empty)
 		return
 	}
-	t := s.m.ResolveTask(i64s(*f.TaskID))
+	t, _ := s.m.Task(i64s(*f.TaskID))
 	if t == nil {
 		writeJSON(w, 200, empty)
 		return
@@ -3124,10 +3113,8 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		// Back-compat: bare list shape when the task can't be resolved.
-		writeJSON(w, 200, []any{})
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -3249,9 +3236,8 @@ func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, 
 
 // explorationGraph returns the whole exploration chain (task graph) as nodes+edges.
 func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeJSON(w, 200, map[string]any{"nodes": []any{}, "edges": []any{}})
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	nodes, err := t.Store.Nodes(2000)
@@ -3298,12 +3284,8 @@ func (s *Server) explorationNodes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := atoiDefault(q.Get("page"), 1)
 	size := atoiDefault(q.Get("size"), 20)
-	t := s.m.ResolveTask(q.Get("task"))
-	if t == nil {
-		writeJSON(w, 200, map[string]any{
-			"items": []any{}, "total": 0, "page": page, "size": size,
-			"edges": []any{}, "refs": map[string]any{},
-		})
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	filter := db.NodeFilter{
@@ -3397,10 +3379,14 @@ func csvValues(s string) []string {
 }
 
 // activity returns the worker execution step log (incremental via ?since=seq).
+// Without ?task= it is the global recent-activity feed across all tasks.
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeJSON(w, 200, map[string]any{"items": []any{}, "cursor": 0})
+	if r.URL.Query().Get("task") == "" {
+		s.recentActivityAll(w, r)
+		return
+	}
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
@@ -3493,9 +3479,8 @@ func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.Explora
 // it to open the single task SSE at since=snapshot_cursor so history (id<=cursor) and
 // the live tail (id>cursor) meet with no gap and no overlap.
 func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -3565,15 +3550,33 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // tokenStats returns per-worker token usage (input/output/cache read/write) for a
-// task — main agent, planner, and each work#N.
+// task — main agent, planner, and each work#N. Without ?task= it returns only the
+// total across all tasks.
 func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
+	if r.URL.Query().Get("task") == "" {
+		// Global view: the total across all tasks, with no per-worker rows.
+		total := db.TokenUsage{}
+		if s.m.pg != nil {
+			if metrics, err := s.m.pg.TaskListMetricsAll(); err != nil {
+				log.Printf("[tokens] global total query failed — total zeroed: %v", err)
+			} else {
+				for _, m := range metrics {
+					total.InputTokens += m.Tokens.InputTokens
+					total.OutputTokens += m.Tokens.OutputTokens
+					total.CacheReadTokens += m.Tokens.CacheReadTokens
+					total.CacheWriteTokens += m.Tokens.CacheWriteTokens
+				}
+			}
+		}
 		writeJSON(w, 200, map[string]any{
 			"workers":  []db.TokenUsage{},
 			"sessions": []db.SessionTokenUsage{},
-			"total":    tokenTotalDTO(db.TokenUsage{}),
+			"total":    tokenTotalDTO(total),
 		})
+		return
+	}
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	stats, err := t.Store.TokenStatsByWorker()
@@ -3751,9 +3754,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "token is invalid or expired")
 		return
 	}
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -3856,9 +3858,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 // activityDetail lazily returns the full detail blob for one step.
 func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "no task")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	seq, _ := strconv.ParseInt(r.PathValue("seq"), 10, 64)
@@ -4715,9 +4716,8 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 // mainSessions lists the task's main-agent conversation segments (newest-first) and
 // the current one. The frontend renders these as switchable sessions under Main Agent.
 func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	list, err := t.Store.ListMainSessions()
@@ -4736,9 +4736,8 @@ func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
 // counter advances — the task's exploration graph, assets and goal are untouched, so
 // the main agent continues over the same task with a clean transcript/context.
 func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	if s.engine.IsDeleting(t.ID) {
@@ -4758,9 +4757,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if s.m.pg != nil && !s.requireAgentRun(w, r, s.m.pg, "mainagent") {
 		return
 	}
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "no active task")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	if s.engine.IsDeleting(t.ID) {
@@ -4945,9 +4943,8 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 // Activity timestamps are not a reliable proxy because a tool or LLM call may run
 // for minutes without emitting an intermediate frame.
 func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.PathValue("id"))
-	if t == nil {
-		writeErr(w, http.StatusNotFound, "task not found")
+	t, ok := s.namedTask(w, r.PathValue("id"))
+	if !ok {
 		return
 	}
 	s.chatMu.Lock()
@@ -4960,9 +4957,8 @@ func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
 // Mirrors pgStopConversation: cancels only the current turn; planner/workers are
 // unaffected and continue running. The user can send a new message immediately.
 func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.PathValue("id"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
+	t, ok := s.namedTask(w, r.PathValue("id"))
+	if !ok {
 		return
 	}
 	if !s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser) {
@@ -4998,9 +4994,8 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 }
 
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "no active task")
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	findings, err := t.Store.ListAllByKind(db.KindFinding, 1000) // pure vulnerabilities (facts are a separate KindFact and never enter the report)
@@ -5046,9 +5041,8 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeJSON(w, 200, []any{})
+	t, ok := s.queryTask(w, r)
+	if !ok {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"entries": t.Guard.Audit(), "attributions": t.Guard.Attributions()})

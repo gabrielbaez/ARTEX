@@ -137,7 +137,7 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 		return fmt.Errorf("%w: finding_id=%d. Evidence tools use the standalone finding record ID; read it from the finding_id field of list_task_findings / get_task_node_detail; do not pass id / finding_node_id", db.ErrFindingNotFound, id)
 	}
 	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
-		task := s.m.ResolveTask(strconv.FormatInt(ri.TaskID, 10))
+		task, _ := s.m.Task(strconv.FormatInt(ri.TaskID, 10))
 		if task == nil {
 			return errors.New("task not found")
 		}
@@ -173,7 +173,7 @@ func (s *Server) findingReportWritableByCaller(ctx context.Context, f *db.DBFind
 	}
 	inherited := false
 	for _, id := range ids {
-		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
+		task, _ := s.m.Task(strconv.FormatInt(id, 10))
 		if task == nil {
 			continue
 		}

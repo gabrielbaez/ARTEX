@@ -120,7 +120,7 @@ func TestTaskCredentialsFlow(t *testing.T) {
 }
 
 // createTaskLeavesNothing posts a task-creation body that must fail and checks
-// that no task row, live task or active-task change is left behind.
+// that no task row or live task is left behind.
 func createTaskLeavesNothing(t *testing.T, s *Server, request func(string, string, string) *httptest.ResponseRecorder, desc, credentials string) *httptest.ResponseRecorder {
 	t.Helper()
 	pg := s.m.PG()
@@ -128,7 +128,7 @@ func createTaskLeavesNothing(t *testing.T, s *Server, request func(string, strin
 		_, _ = pg.Exec(`DELETE FROM tasks WHERE description = $1`, desc)
 		_, _ = pg.Exec(`DELETE FROM explorations WHERE description = $1`, desc)
 	})
-	liveBefore, activeBefore := len(s.m.List()), s.m.ActiveTask()
+	liveBefore := len(s.m.List())
 	resp := request("POST", "/api/tasks", `{
 		"description": "`+desc+`",
 		"goal": "Verify credential handling against the lab target at http://127.0.0.1:9/v1 and record the outcome.",
@@ -143,9 +143,6 @@ func createTaskLeavesNothing(t *testing.T, s *Server, request func(string, strin
 	}
 	if n := len(s.m.List()); n != liveBefore {
 		t.Fatalf("live task count changed from %d to %d", liveBefore, n)
-	}
-	if after := s.m.ActiveTask(); after != activeBefore {
-		t.Fatalf("active task changed by a failed create: %v -> %v", activeBefore, after)
 	}
 	return resp
 }

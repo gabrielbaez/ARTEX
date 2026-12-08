@@ -79,7 +79,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	base := filepath.Join(s.m.dir, sub, id) // the directory uploads/ goes in
 	if taskScoped {
-		t := s.m.ResolveTask(id)
+		t, _ := s.m.Task(id)
 		if t == nil {
 			writeErr(w, 404, "task not found")
 			return

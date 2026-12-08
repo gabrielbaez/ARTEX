@@ -118,7 +118,7 @@ func (s *Server) findingTrafficAccess(w http.ResponseWriter, r *http.Request, wr
 		return 0, false
 	}
 	if taskID := r.URL.Query().Get("context_task"); taskID != "" {
-		task := s.m.ResolveTask(taskID)
+		task, _ := s.m.Task(taskID)
 		if task == nil {
 			writeErr(w, 404, "context task not found")
 			return 0, false
