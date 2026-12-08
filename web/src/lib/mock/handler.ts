@@ -1298,7 +1298,7 @@ function mockUsers(m: string, seg: string[], b: Record<string, unknown>): unknow
   }
   if (m === "PATCH") {
     if (b.disabled === true && user.id === MOCK_ADMIN_ID)
-      throw new ApiError("You cannot disable your own account", 409);
+      throw new ApiError("You cannot disable your own account", 409, { reason: "self" });
     user.disabled = b.disabled === true;
     if (user.disabled) user.active_sessions = 0;
     return { id: user.id, disabled: user.disabled };

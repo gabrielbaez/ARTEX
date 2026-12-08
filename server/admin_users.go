@@ -18,8 +18,19 @@ const (
 	errDisableLastAdmin = "The last enabled admin cannot be disabled"
 	errUserNotFound     = "User not found"
 
+	// The reasons of a refused status change: written to the audit log and sent in the 409 beside the sentence, so a
+	// client matches on the code and not on the English text.
+	reasonDisableSelf      = "self"
+	reasonDisableLastGlass = "last_break_glass"
+	reasonDisableLastAdmin = "last_admin"
+
 	auditPageDefault = 50
 )
+
+// writeRefused answers 409: the sentence in `error` and the code in `reason`.
+func writeRefused(w http.ResponseWriter, msg, reason string) {
+	writeJSON(w, 409, map[string]any{"error": msg, "reason": reason})
+}
 
 // signedInCaller returns the principal of r, or answers 401 (no live session) or
 // 503 (the session store cannot be read) and returns false. It checks no role:
@@ -86,8 +97,8 @@ func (s *Server) adminUserPatch(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, p.actor(db.AuditEvent{Event: event, Outcome: outcome, Reason: reason, SubjectUserID: &id}))
 	}
 	if *req.Disabled && id == p.UserID {
-		done(db.AuditFailure, "self")
-		writeErr(w, 409, errDisableSelf)
+		done(db.AuditFailure, reasonDisableSelf)
+		writeRefused(w, errDisableSelf, reasonDisableSelf)
 		return
 	}
 	var changed bool
@@ -99,11 +110,11 @@ func (s *Server) adminUserPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, db.ErrLastBreakGlass):
-		done(db.AuditFailure, "last_break_glass")
-		writeErr(w, 409, errDisableLastGlass)
+		done(db.AuditFailure, reasonDisableLastGlass)
+		writeRefused(w, errDisableLastGlass, reasonDisableLastGlass)
 	case errors.Is(err, db.ErrLastAdmin):
-		done(db.AuditFailure, "last_admin")
-		writeErr(w, 409, errDisableLastAdmin)
+		done(db.AuditFailure, reasonDisableLastAdmin)
+		writeRefused(w, errDisableLastAdmin, reasonDisableLastAdmin)
 	case err != nil:
 		logSessionStoreError("user status change", err)
 		writeErr(w, 503, errDataSourceUnavailable)

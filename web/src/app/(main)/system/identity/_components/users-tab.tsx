@@ -85,7 +85,7 @@ export function UsersTab() {
     } catch (e) {
       const message = (e as Error).message;
       dispatch({ type: "request/failed", key: "action", error: message });
-      toast.error(e instanceof ApiError && e.status === 409 ? userConflictText(message) : message);
+      toast.error(e instanceof ApiError && e.status === 409 ? userConflictText(e.reason, message) : message);
       if (e instanceof ApiError && (e.status === 409 || e.status === 404)) {
         dispatch({ type: "confirmClosed" });
         void load();
