@@ -23,9 +23,10 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { orIfForbidden } from "@/lib/api-fetch";
 import { formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
-import type { Activity } from "@/lib/types";
+import type { Activity, Settings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
 
@@ -165,7 +166,7 @@ export default function DashboardPage() {
         const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
           api.findings(undefined, company),
           api.stats(),
-          api.settings(),
+          orIfForbidden<Settings | null>(api.settings(), null),
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
           api.tokenStats(),
@@ -207,10 +208,10 @@ export default function DashboardPage() {
           api.traffic(0, 50),
           api.assetCounts(),
           api.agents(),
-          api.mcpServers(),
+          orIfForbidden(api.mcpServers(), []),
           api.skills(),
-          api.tools(),
-          api.llmProfiles(),
+          orIfForbidden(api.tools(), []),
+          orIfForbidden(api.llmProfiles(), []),
           api.usageStats(365),
         ]);
         if (!alive) return;
@@ -542,7 +543,7 @@ export default function DashboardPage() {
             <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            {settings?.traffic_capture ? (
+            {settings === null ? null : settings.traffic_capture ? (
               <>
                 <LiveDot />
                 <span>{t("Recording")}</span>
@@ -1142,32 +1143,34 @@ export default function DashboardPage() {
               </Badge>
             </div>
 
-            <div className="rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="flex items-center justify-between">
-                <div className="text-[10px] text-muted-foreground">{t("Traffic capture")}</div>
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "text-[10px]",
-                    settings?.traffic_capture
-                      ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-500",
-                  )}
-                >
-                  {settings?.traffic_capture ? t("On") : t("Off")}
-                </Badge>
+            {settings && (
+              <div className="rounded-lg border bg-muted/20 px-3 py-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-[10px] text-muted-foreground">{t("Traffic capture")}</div>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "text-[10px]",
+                      settings.traffic_capture
+                        ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-500",
+                    )}
+                  >
+                    {settings.traffic_capture ? t("On") : t("Off")}
+                  </Badge>
+                </div>
+                {!settings.traffic_capture && (
+                  <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
+                    {t(
+                      "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
+                    )}{" "}
+                    <Link href="/system/settings" className="underline">
+                      {t("Enable in settings")}
+                    </Link>
+                  </p>
+                )}
               </div>
-              {settings && !settings.traffic_capture && (
-                <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
-                  {t(
-                    "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
-                  )}{" "}
-                  <Link href="/system/settings" className="underline">
-                    {t("Enable in settings")}
-                  </Link>
-                </p>
-              )}
-            </div>
+            )}
 
             {activeProfile && (
               <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">

@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { orIfForbidden } from "@/lib/api-fetch";
 import { formatTokens } from "@/lib/format";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
@@ -170,7 +171,7 @@ function JudgeCard() {
   const load = React.useCallback(async () => {
     dispatch({ type: "loadStarted" });
     try {
-      const [j, ps] = await Promise.all([api.interceptGetJudgeConfig(), api.llmProfiles()]);
+      const [j, ps] = await Promise.all([api.interceptGetJudgeConfig(), orIfForbidden(api.llmProfiles(), [])]);
       dispatch({ type: "configLoaded", cfg: j, profiles: ps });
     } catch (e) {
       toast.error(t("Failed to load model fallback config: {error}", { error: (e as Error).message }));
@@ -539,7 +540,7 @@ export default function InterceptPage() {
     dispatch({ type: "scopeOpenChanged", open: true });
     dispatch({ type: "request/started", key: "scopeLoad" });
     try {
-      const [tools, cfg] = await Promise.all([api.tools(), api.interceptGetToolConfig()]);
+      const [tools, cfg] = await Promise.all([orIfForbidden(api.tools(), []), api.interceptGetToolConfig()]);
       dispatch({ type: "scopeLoaded", allTools: tools, enabledTools: cfg.enabled_tools });
     } catch (e) {
       toast.error(t("Load failed: {error}", { error: (e as Error).message }));

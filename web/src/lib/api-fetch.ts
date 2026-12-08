@@ -47,7 +47,10 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 //     credentials, so the caller gets the server message and the session stays.
 //     So is /auth/oidc/exchange: its 401 means the sign-in code is spent or
 //     expired, and there is no session to lose.
-//   - 403: throws ForbiddenError with the server's message.
+//   - 403: throws ForbiddenError, never signs out. The server's fixed
+//     "Forbidden" (a role the session lacks) becomes the same plain sentence
+//     everywhere; any other 403 keeps its own message, such as the wrong
+//     current password on change-password.
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
@@ -71,9 +74,20 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     throw new Error(t("Unauthorized"));
   }
   if (r.status === 403) {
-    throw new ForbiddenError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`));
+    const message = await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`);
+    throw new ForbiddenError(message === "Forbidden" ? t("You don't have permission") : message);
   }
   return r;
+}
+
+// orIfForbidden is the answer of a read the session may not make, for a screen
+// that can do without it (the dashboard shows what it can): a 403 gives
+// fallback, every other failure is still thrown.
+export function orIfForbidden<T>(read: Promise<T>, fallback: T): Promise<T> {
+  return read.catch((e: unknown) => {
+    if (e instanceof ForbiddenError) return fallback;
+    throw e;
+  });
 }
 
 // signOut revokes the server session (POST /api/auth/logout), then drops the

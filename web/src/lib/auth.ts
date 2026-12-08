@@ -3,6 +3,18 @@ const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
 // CurrentUser is the signed-in user, exactly as GET /api/auth/me answers
 // (api.me, use-current-user). Nothing here is read from the token.
+//
+// roles lists every binding of the user, as /me does; only a global one
+// (company_id null) grants anything yet, so read them through hasRole.
+// Role is a role name, as the server spells it (db.RoleAdmin and the like).
+export type Role = "admin" | "operator" | "approver";
+
+export interface RoleBinding {
+  role: string;
+  company_id: number | null;
+  source: string;
+}
+
 export interface CurrentUser {
   id: number;
   username: string;
@@ -10,6 +22,15 @@ export interface CurrentUser {
   email: string | null;
   source: string;
   is_break_glass: boolean;
+  roles: RoleBinding[];
+}
+
+// hasRole is whether the user holds the role globally. It only decides what the
+// console shows: the server checks the role again on every request, so a stale
+// answer here costs a refused click, never access. Admin does not imply
+// approver, exactly as on the server.
+export function hasRole(user: CurrentUser | null, role: Role): boolean {
+  return !!user?.roles?.some((b) => b.role === role && b.company_id == null);
 }
 
 // SsoResult is how a single sign-on attempt ended, as /login/ receives it: a

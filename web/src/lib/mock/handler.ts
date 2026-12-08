@@ -1095,7 +1095,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
   if (path === "/auth/me")
-    return { id: 1, username: "ARTEX", display_name: "ARTEX", email: null, source: "local", is_break_glass: true };
+    return {
+      id: 1,
+      username: "ARTEX",
+      display_name: "ARTEX",
+      email: null,
+      source: "local",
+      is_break_glass: true,
+      roles: ["admin", "operator", "approver"].map((role) => ({ role, company_id: null, source: "local" })),
+    };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──
