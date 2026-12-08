@@ -11,6 +11,7 @@ import {
 } from "../company-scope";
 import type {
   Activity,
+  AdminUser,
   ArchiveBatchItem,
   Asset,
   BatchControlItem,
@@ -1212,6 +1213,89 @@ function mockIdentityRoute(m: string, path: string, b: Record<string, unknown>):
   return { ok: true };
 }
 
+// ── users admin, in memory. The mock admin is user 1 (ARTEX); disabling it answers the server's 409. ──────
+const mockAdminUsers: AdminUser[] = [
+  {
+    id: 1,
+    username: "ARTEX",
+    display_name: "ARTEX",
+    email: null,
+    source: "local",
+    roles: ["admin", "approver", "operator"],
+    disabled: false,
+    is_break_glass: true,
+    last_login_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    active_sessions: 1,
+  },
+  {
+    id: 2,
+    username: "alice@example.com",
+    display_name: "Alice Admin",
+    email: "alice@example.com",
+    source: "oidc",
+    roles: ["admin", "operator"],
+    disabled: false,
+    is_break_glass: false,
+    last_login_at: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    active_sessions: 2,
+  },
+  {
+    id: 3,
+    username: "bob@example.com",
+    display_name: "Bob Operator",
+    email: "bob@example.com",
+    source: "oidc",
+    roles: ["operator"],
+    disabled: false,
+    is_break_glass: false,
+    last_login_at: new Date(Date.now() - 4 * 86400_000).toISOString(),
+    active_sessions: 0,
+  },
+  {
+    id: 4,
+    username: "carol@example.com",
+    display_name: "Carol Approver",
+    email: "carol@example.com",
+    source: "oidc",
+    roles: ["approver"],
+    disabled: true,
+    is_break_glass: false,
+    last_login_at: new Date(Date.now() - 40 * 86400_000).toISOString(),
+    active_sessions: 0,
+  },
+  {
+    id: 5,
+    username: "dave@example.com",
+    display_name: "",
+    email: "dave@example.com",
+    source: "oidc",
+    roles: [],
+    disabled: false,
+    is_break_glass: false,
+    last_login_at: null,
+    active_sessions: 0,
+  },
+];
+
+function mockUsers(m: string, seg: string[], b: Record<string, unknown>): unknown {
+  if (seg.length === 2 && m === "GET") return structuredClone(mockAdminUsers);
+  const user = mockAdminUsers.find((u) => String(u.id) === seg[2]);
+  if (!user) throw new ApiError("User not found", 404);
+  if (seg[3] === "revoke-sessions" && m === "POST") {
+    const revoked = user.active_sessions;
+    user.active_sessions = 0;
+    return { revoked };
+  }
+  if (m === "PATCH") {
+    if (b.disabled === true && user.id === MOCK_ADMIN_ID)
+      throw new ApiError("You cannot disable your own account", 409);
+    user.disabled = b.disabled === true;
+    if (user.disabled) user.active_sessions = 0;
+    return { id: user.id, disabled: user.disabled };
+  }
+  return { ok: true };
+}
+
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
 
@@ -1278,6 +1362,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
   if (path.startsWith("/admin/identity")) return mockIdentity(m, path, b);
+  if (path.startsWith("/admin/users")) return mockUsers(m, seg, b);
 
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {

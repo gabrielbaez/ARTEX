@@ -14,6 +14,7 @@ import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
   Activity,
+  AdminUser,
   Agent,
   AgentDetail,
   AgentTrigger,
@@ -1675,4 +1676,11 @@ export const api = {
     post<{ authorize_url: string }>("/admin/identity/draft/test-login", { revision }),
   // 409 unless the draft is at this revision and the signed-in admin passed a test sign-in for it.
   identityActivate: (revision: number) => post<{ mode: "oidc" }>("/admin/identity/activate", { revision }),
+  // Every user with its roles, status and live session count.
+  adminUsers: () => get<AdminUser[]>("/admin/users").then(arr),
+  // 409 for one's own account, the last enabled break-glass account and the last enabled admin.
+  adminUserSetDisabled: (id: number, disabled: boolean) =>
+    patch<{ id: number; disabled: boolean }>(`/admin/users/${id}`, { disabled }),
+  // Ends every session of the user, the caller's own included.
+  adminUserRevokeSessions: (id: number) => post<{ revoked: number }>(`/admin/users/${id}/revoke-sessions`),
 };

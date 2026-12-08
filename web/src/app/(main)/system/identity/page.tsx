@@ -10,9 +10,10 @@ import { t } from "@/i18n";
 import { hasRole } from "@/lib/auth";
 
 import { AuthTab } from "./_components/auth-tab";
+import { UsersTab } from "./_components/users-tab";
 
 // Stable reference: useQueryState lists it among its callback dependencies.
-const TABS = ["auth"] as const;
+const TABS = ["auth", "users"] as const;
 
 // System → Identity: how people sign in and who they are. Admins only. The server refuses everyone else
 // on every route below, so the notice is a courtesy.
@@ -38,9 +39,13 @@ export default function IdentityPage() {
       <Tabs value={tab} onValueChange={setTab} className="flex flex-col gap-4">
         <TabsList>
           <TabsTrigger value="auth">{t("Authentication")}</TabsTrigger>
+          <TabsTrigger value="users">{t("Users")}</TabsTrigger>
         </TabsList>
         <TabsContent value="auth">
           <AuthTab />
+        </TabsContent>
+        <TabsContent value="users">
+          <UsersTab />
         </TabsContent>
       </Tabs>
     );

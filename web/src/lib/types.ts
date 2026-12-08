@@ -2058,3 +2058,20 @@ export interface IdentityConnectionTest {
   reason: string;
   detail: string;
 }
+
+// AdminUser is one row of GET /api/admin/users (the Users tab of System > Identity).
+export interface AdminUser {
+  id: number;
+  username: string;
+  display_name: string;
+  email: string | null;
+  // "oidc" when the user signed in through the identity provider, else "local".
+  source: "local" | "oidc";
+  // Global roles, most privileged first. They come from the provider's groups at each sign-in.
+  roles: string[];
+  disabled: boolean;
+  is_break_glass: boolean;
+  last_login_at: string | null;
+  // Sessions that are not revoked and not expired.
+  active_sessions: number;
+}
