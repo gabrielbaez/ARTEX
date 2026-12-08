@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -179,13 +180,16 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	rule, err := pg.UpdateInterceptRule(id, req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
+	edit, err := pg.EditInterceptRule(id, req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
-	writeJSON(w, 200, rule)
+	if edit.Changed {
+		s.auditRuleChanged(r, auditReasonToolRule, toolRuleChange(edit))
+	}
+	writeJSON(w, 200, edit.After)
 }
 
 func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
@@ -227,11 +231,16 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := pg.ToggleInterceptRule(id, req.Enabled); err != nil {
+	edit, err := pg.SetInterceptRuleEnabled(id, req.Enabled)
+	// A rule that is not there is answered as before: nothing to switch, nothing to record.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
+	if err == nil && edit.Changed {
+		s.auditRuleChanged(r, auditReasonToolRule, toolRuleChange(edit))
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }
 
@@ -557,8 +566,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if tokens, err := intercept.ParseArgvPattern(rule.Pattern); err == nil && slices.Equal(tokens, prefix) {
-			// The click is still a decision on the request, though no rule was added.
-			s.auditInterceptDecision(r, id, auditReasonAlwaysAllow)
+			// The rule is already there: nothing was added, so nothing is recorded.
 			writeJSON(w, 200, map[string]any{"rule": rule, "created": false})
 			return
 		}
@@ -571,7 +579,9 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.m.interceptor.Invalidate()
-	s.auditInterceptDecision(r, id, auditReasonAlwaysAllow)
+	// The request itself stays pending (the rule applies to later calls, and the person still
+	// allows or denies this one), so this is not a decision on it: only the rule that was
+	// inserted is recorded, with the request it was made from.
 	s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonAlwaysAllow, map[string]any{"rule_id": rule.ID, "action": rule.Action, "pending_id": id})
 	writeJSON(w, 200, map[string]any{"rule": rule, "created": true})
 }
