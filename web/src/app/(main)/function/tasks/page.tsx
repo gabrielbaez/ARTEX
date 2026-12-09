@@ -36,7 +36,6 @@ import {
   SaveIcon,
   SearchIcon,
   SlidersHorizontalIcon,
-  StarIcon,
   TagsIcon,
   Trash2Icon,
   TrashIcon,
@@ -424,11 +423,10 @@ export default function TasksPage() {
     api
       .tasks(companyId)
       .then((r) => {
-        const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
-        const sig = JSON.stringify(next);
+        const sig = JSON.stringify(r.tasks);
         if (sig === lastRef.current) return;
         lastRef.current = sig;
-        dispatch({ type: "tasksLoaded", tasks: next });
+        dispatch({ type: "tasksLoaded", tasks: r.tasks });
       })
       .catch(() => {
         // Polling is best-effort; the next interval retries automatically.
@@ -1219,7 +1217,6 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} />
-          {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
       </TableCell>
