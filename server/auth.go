@@ -525,15 +525,22 @@ func logSessionStoreError(what string, err error) {
 	log.Printf("[auth] %s failed: %v", what, err)
 }
 
+// sessionRecheck is how long a session row found active is trusted without
+// reading it again. A revocation in this process (logout, password change)
+// takes effect at once; one written by another process (rotate-secrets,
+// reset-password.sh) within this time. The same holds for a disabled user (the
+// row read joins users): code in this process disables a user through
+// Server.disableUser, which drops the cached checks of that user's sessions.
+// A variable only so a test can shorten it.
+var sessionRecheck = 2 * time.Second
+
+// streamPingInterval is how often a stream that has no event to send checks
+// its session (and sends a keep-alive). A revoked session therefore ends every
+// stream within streamPingInterval + sessionRecheck (22 s, target 25 s), or
+// sooner when an event arrives. A variable only so a test can shorten it.
+var streamPingInterval = 20 * time.Second
+
 const (
-	// sessionRecheck is how long a session row found active is trusted
-	// without reading it again. A revocation in this process (logout,
-	// password change) takes effect at once; one written by another process
-	// (rotate-secrets, reset-password.sh) within this time. The same holds
-	// for a disabled user (the row read joins users): code in this process
-	// disables a user through Server.disableUser, which drops the cached
-	// checks of that user's sessions.
-	sessionRecheck       = 2 * time.Second
 	sessionTouchInterval = time.Minute
 	sessionCacheMax      = 4096
 	userAgentMaxBytes    = db.SessionUserAgentMax

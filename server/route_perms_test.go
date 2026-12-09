@@ -1,10 +1,13 @@
 package server
 
 import (
+	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/server/perm"
 )
 
@@ -198,6 +201,125 @@ func TestRoutePermissionsMatchReviewedLists(t *testing.T) {
 	if n := len(got[perm.Authenticated]); n < 100 {
 		t.Errorf("only %d authenticated routes; the route table looks incomplete", n)
 	}
+}
+
+// Negative authorization over the real route table, the production handler and
+// a live session store, built from the registry so a new route is covered
+// without a line here. Only requests that must be refused are sent, so no
+// handler runs:
+//   - every non-public route answers 401 with no token, with the token of a
+//     session that was logged out, revoked in the database or expired, and with
+//     the token of a user who was disabled through the server or only in the
+//     database;
+//   - every Admin and Approver route refuses an operator-only user, an admin
+//     without the approver role and an approver without the admin role (403,
+//     the fixed body), and a user with no role is refused every route but the
+//     session ones.
+//
+// TestRoleGateChainHonoursRegisteredPerms runs the same role matrix with stub
+// handlers; this one goes through the real ones.
+func TestRegistryNegativeAuthorization(t *testing.T) {
+	a := newAdminAPI(t)
+	reg := a.s.apiRoutes()
+	wildcard := regexp.MustCompile(`\{[^}]*\}`)
+	type target struct {
+		pattern, method, path string
+		p                     perm.Perm
+	}
+	var targets []target
+	for pattern := range reg.perms {
+		method, path, _ := strings.Cut(pattern, " ")
+		path = wildcard.ReplaceAllString(path, "x")
+		// A path another route's pattern shadows is judged by that route.
+		_, served := reg.Handler(httptest.NewRequest(method, path, nil))
+		targets = append(targets, target{pattern, method, path, reg.perms[served]})
+	}
+	slices.SortFunc(targets, func(x, y target) int { return strings.Compare(x.pattern, y.pattern) })
+	if len(targets) < 250 {
+		t.Fatalf("only %d routes in the registry", len(targets))
+	}
+	token := func(roles ...string) (*db.User, string) {
+		u := roleUser(t, a.pg, "negauth", roles...)
+		return u, tokenFor(t, a.s, u)
+	}
+	sweep := func(name, tok string, want func(perm.Perm) int) {
+		t.Helper()
+		checked := 0
+		for _, tg := range targets {
+			w := want(tg.p)
+			if w == 0 {
+				continue
+			}
+			checked++
+			got := a.do(tg.method, tg.path, tok, "")
+			if got.Code != w {
+				t.Errorf("%s: %s: status %d, want %d (body %s)", name, tg.pattern, got.Code, w, got.Body.String())
+				continue
+			}
+			if w == 403 && !strings.Contains(got.Body.String(), `"Forbidden"`) {
+				t.Errorf("%s: %s: 403 body %s, want the fixed Forbidden", name, tg.pattern, got.Body.String())
+			}
+		}
+		if checked < 5 {
+			t.Errorf("%s: only %d routes checked", name, checked)
+		}
+	}
+	notPublic := func(p perm.Perm) int {
+		if p == perm.Public {
+			return 0
+		}
+		return 401
+	}
+
+	sweep("no token", "", notPublic)
+
+	_, loggedOut := token(db.RoleOperator)
+	if w := a.do("POST", "/api/auth/logout", loggedOut, ""); w.Code != 204 {
+		t.Fatalf("logout: status %d", w.Code)
+	}
+	sweep("logged out", loggedOut, notPublic)
+
+	u, revoked := token(db.RoleAdmin, db.RoleOperator, db.RoleApprover)
+	if _, err := a.pg.Exec(`UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	sweep("revoked in the database", revoked, notPublic)
+
+	u, expired := token(db.RoleAdmin, db.RoleOperator, db.RoleApprover)
+	if _, err := a.pg.Exec(`UPDATE user_sessions SET expires_at=now() - interval '1 minute' WHERE user_id=$1`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	sweep("expired", expired, notPublic)
+
+	u, disabled := token(db.RoleAdmin, db.RoleOperator, db.RoleApprover)
+	if ok, err := a.s.disableUser(u.ID); err != nil || !ok {
+		t.Fatalf("disable: %v %v", ok, err)
+	}
+	sweep("disabled through the server", disabled, notPublic)
+
+	u, disabledRow := token(db.RoleAdmin, db.RoleOperator, db.RoleApprover)
+	if _, err := a.pg.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	expireCacheEntries(a.s) // as if sessionRecheck had passed: the row is read again
+	sweep("disabled in the database only", disabledRow, notPublic)
+
+	forbid := func(refused ...perm.Perm) func(perm.Perm) int {
+		return func(p perm.Perm) int {
+			if slices.Contains(refused, p) {
+				return 403
+			}
+			return 0
+		}
+	}
+	_, operator := token(db.RoleOperator)
+	sweep("operator only", operator, forbid(perm.Admin, perm.Approver))
+	_, adminOnly := token(db.RoleAdmin, db.RoleOperator)
+	sweep("admin without approver", adminOnly, forbid(perm.Approver))
+	_, approverOnly := token(db.RoleApprover, db.RoleOperator)
+	sweep("approver without admin", approverOnly, forbid(perm.Admin))
+	_, noRole := token()
+	sweep("no role", noRole, forbid(perm.Authenticated, perm.Admin, perm.Approver))
 }
 
 // diff returns the elements of a that are not in b.
