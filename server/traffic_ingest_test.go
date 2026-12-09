@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -105,6 +106,36 @@ func TestTrafficIngestRequiresAuth(t *testing.T) {
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 401 {
 		t.Fatalf("unauthenticated ingest status = %d, want 401", w.Code)
+	}
+}
+
+// The browser extension's upload is an admin route: an admin's token ingests
+// (the extension keeps working for an admin who pastes it), an operator's is
+// refused with the fixed 403 and records nothing. Operators cannot use the
+// extension until scoped tokens exist (docs/ARCHITECTURE.md, "Listeners and
+// alternate transports").
+func TestTrafficIngestIsAdminOnly(t *testing.T) {
+	s, _ := ingestServer(t)
+	post := func(user *db.User) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/api/traffic/ingest",
+			strings.NewReader(`{"exchanges":[{"method":"GET","url":"https://ext.example.com/","status":200,"responseBody":"ok"}]}`))
+		r.Header.Set("Authorization", "Bearer "+tokenFor(t, s, user))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	before, _ := s.m.Traffic().Count()
+	operator := roleUser(t, s.m.pg, "ext-operator", db.RoleOperator, db.RoleApprover)
+	if w := post(operator); w.Code != 403 || !strings.Contains(w.Body.String(), `"Forbidden"`) {
+		t.Fatalf("operator ingest = %d %s, want the fixed 403", w.Code, w.Body)
+	}
+	if n, _ := s.m.Traffic().Count(); n != before {
+		t.Fatalf("a refused ingest recorded %d exchanges", n-before)
+	}
+	admin := roleUser(t, s.m.pg, "ext-admin", db.RoleAdmin)
+	if w := post(admin); w.Code != 200 || !strings.Contains(w.Body.String(), `"ingested":1`) {
+		t.Fatalf("admin ingest = %d %s, want 200 and one exchange", w.Code, w.Body)
 	}
 }
 

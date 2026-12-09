@@ -106,6 +106,32 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 
 **The workspace.** `server/workspace_chat.go` holds a chat's files to the chat. A path with a `conv-<id>` segment anywhere is held to that chat after symlinks are resolved, the segment compared lower-cased and without trailing dots or spaces, and `conv-<id>` is only the canonical `conv-[1-9][0-9]*` (`parseChatDir`, shared with uploads and side questions); the decision is `convAccessCore`, with one read. Everyone else gets "path does not exist", the same as for a chat that is gone, and directory listings leave out the chats that are not theirs. Reading is the owner's and an admin's (an admin's look is audited as `chat.viewed`); writing, making directories, uploading and moving in a chat are the owner's alone, an admin keeps delete, and each of an admin's deletes writes `chat.files_deleted` (chat id, owner id, relative path; no content). A directory above chat directories (`sessions`, `spill`, `spill/sessions`, `tasks` and the root) can be written, moved, deleted or uploaded into by admins only, because the operation would reach every chat below it; listing the root is the admin's, so operators open `tasks/<id>` and `sessions/conv-<id>` by path. A finding retest's files in `tasks/retest-<chat id>` follow the chat. A directory of a chat that no longer exists is the admin's. Self-assignment (`PUT /owner` to oneself) is how an admin takes a chat's write access, and it is audited.
 
+### 5.1 Listeners and alternate transports
+
+Every way in other than a browser with a session, as of multi-user mode. "Multi-user" says
+who may use it with several people signed in; none of these carries a user session, so none
+of them can say which person used it.
+
+| Listener | Default bind | Auth | Multi-user status |
+| --- | --- | --- | --- |
+| Console and API (`-addr`) | `127.0.0.1:8787`. The Docker image runs `-addr :8787` inside the container; `docker-compose.yml` publishes it on `${ARTEX_BIND_ADDR:-127.0.0.1}:8787` | Session token (`Authorization: Bearer`; the SSE streams read it too) on every route but the eight public ones; every route has a role (section 5, "Route → role") | **Supported.** The only transport that identifies a person. Open streams end within 25 s of a revocation (`streamPingInterval` + `sessionRecheck` = 22 s) |
+| Recording MITM proxy (`-proxy`, `:8788`) | `127.0.0.1:8788`. The image runs `-proxy :8788` (all interfaces **of the container**, a private network namespace); compose publishes it on `127.0.0.1:8788` only. Binding all interfaces in the container is what makes the published port reachable; nothing is published wider | None: whoever connects uses it. It is for the agents' own tools (`HTTP_PROXY`), which run on the same host or in the same container. The target gate and egress governor still apply to what it forwards | **Not user-scoped.** It records into the one shared traffic index and sees no session, so no person is attached to a row; every signed-in role reads the same traffic. Do not publish it beyond loopback or put it on a shared network |
+| SOCKS5 (`ARTEX_SOCKS5_ENABLED`, `ARTEX_SOCKS5_ADDR`) | Off. When on, `127.0.0.1:1080`; UDP ASSOCIATE is a second opt-in | None checked. Only **loopback clients** are served, whatever the bind: any other peer gets "no acceptable method" (0xFF), so `0.0.0.0:1080` is not an open proxy (`TestSOCKS5OnAllInterfacesRefusesNonLoopbackClients`). The target gate and governor apply | Not user-scoped, as the recording proxy |
+| Transparent TCP (`ARTEX_TRANSPARENT_TCP_ENABLED`, `ARTEX_TRANSPARENT_TCP_ADDR`; Linux, IPv4) | Off. When on, `127.0.0.1:1081`; an IPv6 bind is refused. `0.0.0.0:1081` is for traffic a `PREROUTING` REDIRECT rule sends in (docs/traffic-transparent.md) and needs a host firewall in front of it | None. A connection no firewall rule redirected has no original destination, or points back at the listener, and is closed before anything is dialed (`TestTransparentOnAllInterfacesDoesNotRelayDirectClients`). The target gate and governor apply to a redirected one | Not user-scoped |
+| Sandbox runner (`artex-runner`, `ARTEX_RUNNER_ADDR`, `:8789`) | All interfaces of the runner container on `runner-net`, an `internal: true` network with no published port; only the ARTEX server is on it | `ARTEX_RUNNER_TOKEN` bearer on every call; the runner refuses to start without one. The token is scrubbed from the agents' environment | Not user-facing: it carries the server's own calls, never a person's |
+| Per-task egress proxy (`artex-egress-proxy`, HTTP and SOCKS5 ports) | All interfaces of its own container, on that task's private network | The task network itself; the policy is the task's operator-approved scope | Not user-facing |
+| MCP bridge (`artex-mcp-bridge`) | A unix socket inside the worker, mode 0600 | File permission | Not user-facing |
+| Shared-browser CDP proxy | `127.0.0.1`, ephemeral port | A per-run 256-bit token, revoked when the run ends; the operator hold and the lease are re-checked on every message | Not user-facing; the people's live view is `GET /api/browser/stream` (session) |
+| Optional Ghidra sidecar (REST) | Its own container on an `internal: true` network, no published port | `ARTEX_GHIDRA_API_KEY`, scrubbed from the agents' environment | Not user-facing |
+| Chat bots | No listener: Telegram uses outbound long polling | The bot's own token; inbound commands and approvals are blocked while single sign-on is active | Outbound notifications only |
+| Browser extension (`POST /api/traffic/ingest`) | The console's listener | An **admin** session token pasted into the extension | Admin only. An operator cannot use the extension until scoped tokens exist; refused with the fixed 403 (`TestTrafficIngestIsAdminOnly`). It still works for an admin |
+
+Tests that hold this table: `TestComposePublishesOnlyOnLoopbackByDefault` (nothing is published
+beyond loopback unless `ARTEX_BIND_ADDR` says so, and no compose entry omits the host address),
+the two listener tests above, `TestSOCKS5NonLoopbackClientRefusedForEveryMethod` and
+`TestTransparentTCPFlagOffAndIPv6BindRejected` in `traffic/`, and the route registry sweep
+`TestRegistryNegativeAuthorization` for the console.
+
 ## 6. Decisions
 
 - **ADR-001 — Nonce-tagged untrusted output.** Tool output is framed with a per-run
