@@ -161,6 +161,7 @@ func doUploadReq(t *testing.T, s *Server, dirPath, filename, content string) *ht
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/workspace/upload?path="+url.QueryEscape(dirPath), &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req = req.WithContext(context.WithValue(req.Context(), principalKey{}, retestAdmin)) // uploading to the root is an admin's
 	rr := httptest.NewRecorder()
 	s.wsUpload(rr, req)
 	return rr

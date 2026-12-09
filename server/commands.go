@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -152,10 +153,27 @@ func (s *Server) pgGetLLMRecord(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
-	rec, err := s.m.PG().GetLLMRecord(id)
+	pg := s.m.PG()
+	rec, err := pg.GetLLMRecord(id)
 	if err != nil {
 		writeErr(w, 404, "not found")
 		return
+	}
+	// The record holds the whole prompt and answer of a call. One of a chat's calls (its session id
+	// is the chat's directory name) is the chat's: an admin who is not its owner reads it as they
+	// read the chat, which is audited. The record of a chat that is gone is the admin's.
+	if convID, ok := parseChatDir(rec.SessionID); ok {
+		c, err := pg.GetConversation(convID)
+		if err != nil {
+			log.Printf("[conv %d] reading the chat of an LLM record: %v", convID, err)
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if c != nil {
+			if _, _, ok := s.convAccess(w, r, pg, convID, convNeedRead); !ok {
+				return
+			}
+		}
 	}
 	writeJSON(w, 200, rec)
 }

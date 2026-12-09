@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -80,6 +81,10 @@ export default function WorkspacePage() {
   const { editor: edit, mkdir } = state;
   const uploadRef = React.useRef<HTMLInputElement>(null);
 
+  // Browsing the workspace root is for admins (a chat's files are private to its owner); the server
+  // answers 403 and everyone else opens a folder by its path.
+  const [rootDenied, setRootDenied] = React.useState(false);
+  const [openPath, setOpenPath] = React.useState("");
   const loadSequence = React.useRef(0);
   const load = React.useCallback((p: string) => {
     const sequence = ++loadSequence.current;
@@ -88,10 +93,19 @@ export default function WorkspacePage() {
       .workspaceList(p)
       .then((r) => {
         if (sequence === loadSequence.current) {
+          setRootDenied(false);
           dispatch({ type: "directoryLoaded", path: r.path, entries: r.entries });
         }
       })
-      .catch((e) => toast.error(t("Failed to read directory: {error}", { error: (e as Error).message })))
+      .catch((e) => {
+        if (sequence !== loadSequence.current) return;
+        if (p === "" && e instanceof ApiError && e.status === 403) {
+          setRootDenied(true);
+          dispatch({ type: "directoryLoaded", path: "", entries: [] });
+          return;
+        }
+        toast.error(t("Failed to read directory: {error}", { error: (e as Error).message }));
+      })
       .finally(() => {
         if (sequence === loadSequence.current) dispatch({ type: "list/loadFinished" });
       });
@@ -223,7 +237,38 @@ export default function WorkspacePage() {
         </div>
       </div>
 
-      <Card>
+      {rootDenied && path === "" && (
+        <Card>
+          <CardContent className="flex flex-col gap-3 p-4 text-sm">
+            <p className="text-muted-foreground">
+              {t(
+                "Listing the workspace root is for admins. Open a folder by its path, for example tasks/12 or sessions/conv-5.",
+              )}
+            </p>
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const next = openPath.trim().replace(/^\/+|\/+$/g, "");
+                if (next) navigateTo(next);
+              }}
+            >
+              <Input
+                value={openPath}
+                onChange={(event) => setOpenPath(event.target.value)}
+                placeholder={t("Folder path")}
+                aria-label={t("Folder path")}
+                className="font-mono"
+              />
+              <Button type="submit" variant="outline" disabled={!openPath.trim()}>
+                {t("Open")}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card className={cn(rootDenied && path === "" && "hidden")}>
         <CardContent className="p-0">
           <Table>
             <TableHeader>

@@ -267,6 +267,9 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if _, ok := s.wsGuard(w, r, cp, wsOpRead); !ok {
+		return
+	}
 	rel, err := wsConfinedRel(cp)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
@@ -356,6 +359,10 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].Name < out[j].Name
 	})
+	out, ok = s.wsFilterChatEntries(w, r, out)
+	if !ok {
+		return
+	}
 	writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "entries": out})
 }
 
@@ -365,6 +372,9 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
+		return
+	}
+	if _, ok := s.wsGuard(w, r, cp, wsOpRead); !ok {
 		return
 	}
 	abs := cp.realPath
@@ -468,6 +478,9 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if _, ok := s.wsGuard(w, r, cp, wsOpWrite); !ok {
+		return
+	}
 	rel, err := wsConfinedRel(cp)
 	if err != nil || rel == "." {
 		writeErr(w, 400, "invalid path")
@@ -501,6 +514,9 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if _, ok := s.wsGuard(w, r, cp, wsOpWrite); !ok {
+		return
+	}
 	rel, err := wsConfinedRel(cp)
 	if err != nil || rel == "." {
 		writeErr(w, 400, "invalid path")
@@ -526,6 +542,10 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if cp.realPath == cp.realRoot {
 		writeErr(w, 400, "cannot delete the workspace root directory")
+		return
+	}
+	hits, ok := s.wsGuard(w, r, cp, wsOpDelete)
+	if !ok {
 		return
 	}
 	// entryPath is what RemoveAll removes: a symlink is removed as a link, a
@@ -564,6 +584,7 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
+	s.auditWsDelete(r, filepath.ToSlash(rel), hits, wsDeletesChatDirs(cp))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -572,6 +593,9 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
+		return
+	}
+	if _, ok := s.wsGuard(w, r, cp, wsOpRead); !ok {
 		return
 	}
 	rel, err := wsConfinedRel(cp)
@@ -640,6 +664,9 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if _, ok := s.wsGuard(w, r, dir, wsOpWrite); !ok {
+		return
+	}
 	dirRootRel, err := wsConfinedRel(dir)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
@@ -684,6 +711,9 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		dest, okd := s.wsResolveConfined(destRel)
 		if !okd || dest.realPath == dest.realRoot {
 			writeErr(w, 400, "invalid path")
+			return
+		}
+		if _, ok := s.wsGuard(w, r, dest, wsOpWrite); !ok {
 			return
 		}
 		rel, err := wsConfinedRel(dest)

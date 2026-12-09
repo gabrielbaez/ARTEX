@@ -95,10 +95,7 @@ func TestConversationPatchReturnsPinState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
 	defer stopTestServer(t, s, cancel)
-	conversation, err := m.pg.CreateConversation("mainagent", "pin through http", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conversation := convOwnedByArtex(t, m.pg, "mainagent", "pin through http")
 	t.Cleanup(func() { _ = m.pg.DeleteConversation(conversation.ID) })
 	token, err := signJWT(s.jwtKey)
 	if err != nil {

@@ -79,9 +79,19 @@ func setRetestProvider(s *Server, p retestProvider) {
 	s.chatAgent.SetNonStreaming(func() bool { return true })
 }
 
+// retestAdmin is the caller of retestRequest: an admin who owns no chat, so it can list them
+// all (?scope=all) but is not the owner of any. The id is no user's: nothing here writes it to
+// a user column.
+var retestAdmin = &Principal{UserID: 1 << 40, Username: "retest-admin", Roles: []string{db.RoleAdmin}}
+
 func retestRequest(handler http.HandlerFunc, method string, id int64, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "/", strings.NewReader(body))
+	return retestRequestURL(handler, method, "/", id, body)
+}
+
+func retestRequestURL(handler http.HandlerFunc, method, target string, id int64, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
 	r.SetPathValue("id", strconv.FormatInt(id, 10))
+	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, retestAdmin))
 	w := httptest.NewRecorder()
 	handler(w, r)
 	return w
