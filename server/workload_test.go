@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,8 +31,12 @@ import (
 // role or ownership forbids, any task list or task that names the wrong
 // creator, and any audit event whose actor is not the person who acted.
 //
-// Chats are not part of it: they belong to the conversation work that lands
-// separately. The agents never run (the server context is cancelled, so the
+// Each person also creates chats and reads the others'. Chats are private: a
+// person who does not own one, and holds no admin role, gets the same 404 as for
+// a chat that does not exist on its messages, on sending to it and on its files
+// in the workspace; the admin reads them (and is written to the audit log once
+// for each chat, however often they read), may not send, and is the only one
+// that can list everybody's chats with ?scope=all. The agents never run (the server context is cancelled, so the
 // loops of an admitted task end at once); what is exercised is the API, the
 // admission and queue bookkeeping, and the audit trail.
 //
@@ -71,13 +77,15 @@ type workload struct {
 	h      http.Handler
 	people []*wlPerson
 
-	mu      sync.Mutex
-	alive   map[string]*wlPerson // tasks that may still exist, by id
-	owner   map[string]*wlPerson // every task the run created
-	deleted map[string]*wlPerson // tasks a 200 delete removed, by who asked
-	open    []int64              // approval requests nobody decided yet
-	decided map[int64]bool
-	codes   map[int]int
+	mu        sync.Mutex
+	alive     map[string]*wlPerson // tasks that may still exist, by id
+	owner     map[string]*wlPerson // every task the run created
+	deleted   map[string]*wlPerson // tasks a 200 delete removed, by who asked
+	chats     map[int64]*wlPerson  // every chat the run created, by id
+	adminRead map[int64]bool       // chats of others that the admin read
+	open      []int64              // approval requests nobody decided yet
+	decided   map[int64]bool
+	codes     map[int]int
 }
 
 // do sends one request as p; a 5xx fails the run wherever it happens.
@@ -182,6 +190,8 @@ func (w *workload) person(p *wlPerson, iterations int) {
 			}
 		}
 
+		w.chatStep(p, i)
+
 		// "Mine" lists nobody else's task.
 		code, body := w.do(p, "GET", "/api/tasks?mine=1", "")
 		w.wantAny(p, "list own tasks", code, body, 200)
@@ -257,6 +267,123 @@ func (w *workload) person(p *wlPerson, iterations int) {
 	}
 }
 
+// chatStep creates a chat of p's with a file in its workspace directory, then
+// reads, writes to and lists the chats of the others as p's role allows.
+func (w *workload) chatStep(p *wlPerson, i int) {
+	code, body := w.do(p, "POST", "/api/conversations", fmt.Sprintf(`{"agent_key":"mainagent","title":"workload %s %d"}`, p.name, i))
+	var made struct {
+		ID int64 `json:"id"`
+	}
+	if code != 200 || json.Unmarshal(body, &made) != nil || made.ID <= 0 {
+		w.t.Errorf("%s: create chat answered %d %s, want 200 and an id", p.name, code, body)
+		return
+	}
+	w.mu.Lock()
+	w.chats[made.ID] = p
+	w.mu.Unlock()
+	dir := filepath.Join(w.s.m.dir, "sessions", fmt.Sprintf("conv-%d", made.ID))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("note of "+p.name), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+
+	// Their own chat answers its owner.
+	code, body = w.do(p, "GET", fmt.Sprintf("/api/conversations/%d/messages", made.ID), "")
+	w.wantAny(p, "read the own chat", code, body, 200)
+	code, body = w.do(p, "GET", wsQuery("read", fmt.Sprintf("sessions/conv-%d/note.txt", made.ID)), "")
+	w.wantAny(p, "read the own chat's file", code, body, 200)
+
+	// The chats of others: another person's is a 404 on all three; the admin
+	// reads two of them and may not send.
+	for k := range 2 {
+		id, o := w.foreignChat(p, i+k)
+		if id == 0 {
+			continue
+		}
+		read := fmt.Sprintf("/api/conversations/%d/messages", id)
+		file := wsQuery("read", fmt.Sprintf("sessions/conv-%d/note.txt", id))
+		if p.admin {
+			code, body := w.do(p, "GET", read, "")
+			w.wantAny(p, "read a chat of "+o.name+" as admin", code, body, 200)
+			code, body = w.do(p, "GET", file, "")
+			w.wantAny(p, "read a file of a chat of "+o.name+" as admin", code, body, 200)
+			code, body = w.do(p, "POST", read, `{"message":"hello"}`)
+			w.wantAny(p, "send to a chat of "+o.name+" as admin", code, body, 403)
+			w.mu.Lock()
+			w.adminRead[id] = true
+			w.mu.Unlock()
+			continue
+		}
+		code, body := w.do(p, "GET", read, "")
+		w.wantAny(p, "read a chat of "+o.name, code, body, 404)
+		code, body = w.do(p, "POST", read, `{"message":"hello"}`)
+		w.wantAny(p, "send to a chat of "+o.name, code, body, 404)
+		code, body = w.do(p, "GET", file, "")
+		w.wantAny(p, "read a file of a chat of "+o.name, code, body, 404)
+	}
+
+	// Nobody's own list holds another's chat; only the admin lists everybody's.
+	code, body = w.do(p, "GET", "/api/conversations", "")
+	w.wantAny(p, "list own chats", code, body, 200)
+	var list struct {
+		Conversations []struct {
+			ID int64 `json:"id"`
+		} `json:"conversations"`
+	}
+	if code == 200 && json.Unmarshal(body, &list) == nil {
+		w.mu.Lock()
+		for _, c := range list.Conversations {
+			if o, ok := w.chats[c.ID]; !ok || o != p {
+				w.t.Errorf("%s: the chat list holds chat %d (owner %v)", p.name, c.ID, o != nil && ok)
+			}
+		}
+		w.mu.Unlock()
+	}
+	w.mu.Lock()
+	known := make([]int64, 0, len(w.chats))
+	for id := range w.chats {
+		known = append(known, id)
+	}
+	w.mu.Unlock()
+	code, body = w.do(p, "GET", "/api/conversations?scope=all", "")
+	if !p.admin {
+		w.wantAny(p, "list every chat without the role", code, body, 403)
+		return
+	}
+	w.wantAny(p, "list every chat as admin", code, body, 200)
+	if code == 200 && json.Unmarshal(body, &list) == nil {
+		got := map[int64]bool{}
+		for _, c := range list.Conversations {
+			got[c.ID] = true
+		}
+		for _, id := range known {
+			if !got[id] {
+				w.t.Errorf("admin: scope=all misses chat %d", id)
+			}
+		}
+	}
+}
+
+// foreignChat is a chat some other person created.
+func (w *workload) foreignChat(p *wlPerson, skip int) (int64, *wlPerson) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ids := make([]int64, 0, len(w.chats))
+	for id, o := range w.chats {
+		if o != p {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	slices.Sort(ids)
+	id := ids[skip%len(ids)]
+	return id, w.chats[id]
+}
+
 func (w *workload) noteDelete(id string, by *wlPerson, code int) {
 	if code != 200 {
 		return
@@ -325,7 +452,8 @@ func TestThreeUserWorkload(t *testing.T) {
 
 	w := &workload{t: t, s: s, h: s.Handler(),
 		alive: map[string]*wlPerson{}, owner: map[string]*wlPerson{}, deleted: map[string]*wlPerson{},
-		decided: map[int64]bool{}, codes: map[int]int{}}
+		decided: map[int64]bool{}, codes: map[int]int{},
+		chats: map[int64]*wlPerson{}, adminRead: map[int64]bool{}}
 	add := func(name string, admin, approver bool, roles ...string) {
 		u, tok := gateUser(t, s, "workload-"+name, roles...)
 		w.people = append(w.people, &wlPerson{name: name, user: u, tok: tok, admin: admin, approver: approver})
@@ -348,6 +476,10 @@ func TestThreeUserWorkload(t *testing.T) {
 		for id := range w.owner {
 			_, _ = s.m.DeleteTask(id, DeleteTaskOptions{})
 			_, _ = s.m.pg.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, id)
+		}
+		for id := range w.chats {
+			_ = s.m.pg.DeleteConversation(id)
+			_ = os.RemoveAll(filepath.Join(s.m.dir, "sessions", fmt.Sprintf("conv-%d", id)))
 		}
 	})
 
@@ -389,6 +521,7 @@ func TestThreeUserWorkload(t *testing.T) {
 	// Attribution: every event the run wrote names the person who acted.
 	events := w.auditSince(since)
 	intercepts, deletes := 0, 0
+	viewed := map[int64]int{}
 	for _, ev := range events {
 		if ev.ActorUserID == nil {
 			continue // a sign-in or a system event: nobody of ours acted
@@ -401,6 +534,12 @@ func TestThreeUserWorkload(t *testing.T) {
 			t.Errorf("event %d (%s): actor name %q, want %q", ev.ID, ev.Event, ev.ActorUsername, p.user.Username)
 		}
 		switch ev.Event {
+		case auditEventChatViewed:
+			cid, _ := ev.Detail["conversation_id"].(float64)
+			viewed[int64(cid)]++
+			if !p.admin {
+				t.Errorf("chat.viewed %d written for %s, who is not an admin", ev.ID, p.name)
+			}
 		case auditEventDecisionIntercept:
 			intercepts++
 			if p != approver {
@@ -424,6 +563,20 @@ func TestThreeUserWorkload(t *testing.T) {
 	}
 	if deletes != len(w.deleted) {
 		t.Errorf("%d task.deleted events, want one for each of the %d deleted tasks", deletes, len(w.deleted))
+	}
+
+	// The admin's reads of the chats of others wrote one chat.viewed for each
+	// chat, in one session, however many times they read it; nobody's refused
+	// read wrote one.
+	for id := range w.adminRead {
+		if viewed[id] != 1 {
+			t.Errorf("chat %d: %d chat.viewed events for the admin's reads, want 1", id, viewed[id])
+		}
+	}
+	for id, n := range viewed {
+		if !w.adminRead[id] {
+			t.Errorf("chat %d: %d chat.viewed events though the admin did not read it", id, n)
+		}
 	}
 
 	// The cap held: the tasks left standing occupy at most the limit.
