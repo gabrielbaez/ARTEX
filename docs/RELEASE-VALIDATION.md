@@ -29,8 +29,8 @@ These are the numbers the release is accepted on. Fill in the right-hand column.
 | Idle limit, single sign-on | `idle_ttl_seconds` (default 3600, 1 hour; at least 5 minutes, at most the lifetime) | |
 | Session lifetime, local password sign-in | 7 days, no idle limit | |
 | Revocation reaches an open page | at most 25 seconds (a stream ends within the ping interval of 20 s plus the 2 s session recheck; ordinary requests fail within 2 s) | |
-| Concurrency cap, several users, setting never saved | on, limit 3: the fourth running task waits in the queue | |
-| Concurrency cap, one enabled user | off | |
+| Concurrency cap, two or more enabled people, setting never saved | on, limit 3: the fourth running task waits in the queue | |
+| Concurrency cap, one enabled person (plus the ARTEX break-glass account) | off: the break-glass account is not counted | |
 | Three-user workload, 6 iterations each | no 5xx, no leak, attribution correct, about 4 seconds under `-race` | |
 | Three-user workload, long run (150 iterations each) | the same, about 80 seconds under `-race` | |
 
@@ -168,16 +168,26 @@ on production.
    client secret opens (run **Test connection**); an LLM profile key opens (its connection test
    succeeds). Then start once more with an empty `keys/`: ARTEX must **refuse to start** because
    the database holds sealed secrets. That refusal is the check.
-3. **Rotate.** Take a fresh backup first, keep the old key archive, then:
+3. **Rotate.** Take a fresh backup first, keep the old key archive, then run the script inside
+   the container (the image does not ship `scripts/`, and the container, not the host shell,
+   knows the database settings Compose gave it as `ARTEX_PG_HOST`, `ARTEX_PG_USER`,
+   `ARTEX_PG_PASSWORD` and `ARTEX_PG_DBNAME`; there is no `ARTEX_PG_DSN`):
    ```bash
-   docker compose exec artex /app/scripts/rotate-secrets.sh --key-dir /app/keys \
-     --dsn "$ARTEX_PG_DSN" --artex-bin /app/artex
+   docker compose cp scripts/rotate-secrets.sh artex:/tmp/rotate-secrets.sh
+   docker compose exec artex bash /tmp/rotate-secrets.sh --key-dir /app/keys --artex-bin /app/artex
    docker compose restart artex
    ```
-   (the script drives `artex -rotate-secrets`). Expected: every session is invalid (everyone
-   signs in again), the sealed secrets still open with the new key (**Test connection**, an LLM
-   profile test), and `GET /api/admin/identity/audit` shows no secret. A rotation that fails
-   half-way leaves the old keys in place: confirm by running it once with a wrong `--dsn`.
+   (the script drives `artex -rotate-secrets`; this is the form OPS.md "Rotating `jwt.key` and
+   `secret.key`" gives, checked against a throwaway database: seal a secret, rotate, restart,
+   read it back, and the old `secret.key` no longer opens the database). Do not write
+   `--dsn "$ARTEX_PG_DSN"` here: the host shell expands it, and it is empty. Expected: every
+   session is invalid (everyone signs in again), the sealed secrets still open with the new
+   key (**Test connection**, an LLM profile test), and `GET /api/admin/identity/audit` shows no
+   secret. A rotation that fails half-way leaves the old keys in place: confirm by running it once
+   with a wrong database, `... bash /tmp/rotate-secrets.sh --key-dir /app/keys --artex-bin /app/artex
+   --dsn "postgres://nobody:wrong@127.0.0.1:1/none?sslmode=disable"`. Expected: the script exits
+   non-zero and `keys/` is unchanged. If `ARTEX_SECRET_KEY` is set the script refuses (artex
+   ignores `secret.key` then); rotate that value instead.
 4. **Restore a pre-rotation backup.** The pre-rotation dump only opens with the pre-rotation
    `secret.key`: restore both into a scratch project and confirm it works, and that the dump
    with the **new** key does not. Record which key archive belongs to which dump in your
@@ -197,7 +207,7 @@ on production.
    database, start the previous release. Expected: it starts and works. Starting the previous
    release on the upgraded database must fail with a clear message, not corrupt it.
 4. Run `-identity-recover` (section 2.5) on the upgraded stack.
-5. Run the concurrency check: with more than one enabled user and no saved switch, start four
+5. Run the concurrency check: with more than one enabled person (the ARTEX break-glass account does not count) and no saved switch, start four
    tasks. Expected: three run and the fourth waits in the queue, and starts as a slot frees up. Saving the
    switch off in the Tasks settings lifts the cap.
 
