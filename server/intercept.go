@@ -883,7 +883,29 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad approval id")
 		return
 	}
+	// A stale source link carries its conversation ID. Deleting a conversation
+	// keeps its approval rows (with no conversation), so the row alone can no
+	// longer say why the original call is gone; the link can.
+	conversationGone := func() (bool, error) {
+		convID, parseErr := strconv.ParseInt(r.URL.Query().Get("conversation"), 10, 64)
+		if parseErr != nil || convID <= 0 {
+			return false, nil
+		}
+		conv, getErr := pg.GetConversation(convID)
+		return conv == nil && getErr == nil, getErr
+	}
 	target, err := pg.GetInterceptExecution(id)
+	if errors.Is(err, db.ErrInterceptExecutionUnavailable) {
+		gone, getErr := conversationGone()
+		if getErr != nil {
+			writeErr(w, 500, getErr.Error())
+			return
+		}
+		if gone {
+			writeErr(w, http.StatusGone, "The conversation has been deleted")
+			return
+		}
+	}
 	if errors.Is(err, db.ErrInterceptTaskDeleted) || errors.Is(err, db.ErrInterceptSessionDeleted) {
 		writeErr(w, http.StatusGone, err.Error())
 		return
@@ -897,19 +919,16 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target == nil {
-		// Conversation deletion cascades approval rows. A stale source link still
-		// carries its conversation ID, allowing a precise message without retaining
-		// deleted conversations or changing their deletion semantics.
-		if convID, parseErr := strconv.ParseInt(r.URL.Query().Get("conversation"), 10, 64); parseErr == nil && convID > 0 {
-			conv, getErr := pg.GetConversation(convID)
-			if getErr != nil {
-				writeErr(w, 500, getErr.Error())
-				return
-			}
-			if conv == nil {
-				writeErr(w, http.StatusGone, "The conversation has been deleted")
-				return
-			}
+		// The approval row is gone (deleted directly, or replaced by an archive
+		// restore); a link to a deleted conversation still gets the precise message.
+		gone, getErr := conversationGone()
+		if getErr != nil {
+			writeErr(w, 500, getErr.Error())
+			return
+		}
+		if gone {
+			writeErr(w, http.StatusGone, "The conversation has been deleted")
+			return
 		}
 		writeErr(w, 404, "The approval record has been deleted or does not exist")
 		return

@@ -131,6 +131,13 @@ func (d *DB) ResolveIntercept(id int64, status, action, reason, decidedBy string
 // request) are recorded in the row's audit when non-empty. A row without an
 // audit keeps none.
 func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
+	return d.ResolveInterceptAs(id, status, action, reason, decidedBy, approver, remoteAddr, nil)
+}
+
+// ResolveInterceptAs is ResolveInterceptBy that also records the user behind the
+// decision (decided_by_user_id). userID is nil when no signed-in user took it: a rule,
+// the model, the system, or a press in a chat app.
+func (d *DB) ResolveInterceptAs(id int64, status, action, reason, decidedBy, approver, remoteAddr string, userID *int64) (bool, error) {
 	switch decidedBy {
 	case "human", "rule", "model", "system":
 	default:
@@ -153,11 +160,11 @@ func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, app
 	if err != nil {
 		return false, err
 	}
-	r, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
+	r, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5, decided_by_user_id=$6,
 		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
         CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
         THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END
-        WHERE id=$1 AND status='pending'`, id, status, patch, action, decidedBy)
+        WHERE id=$1 AND status='pending'`, id, status, patch, action, decidedBy, userID)
 	if err != nil {
 		return false, err
 	}

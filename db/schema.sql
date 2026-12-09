@@ -1671,3 +1671,15 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+-- Who made each decision (fork migration 9007 adds the user references; users does not exist yet
+-- here). The text columns next to them (decided_by, changed_by, ...) stay for display and for rows
+-- from before; a person who decided has an id here, a rule, a model or the system has none.
+ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS decided_by_user_id BIGINT;
+ALTER TABLE target_pins ADD COLUMN IF NOT EXISTS decided_by_user_id BIGINT;
+ALTER TABLE target_pins ADD COLUMN IF NOT EXISTS revoked_by_user_id BIGINT;
+ALTER TABLE target_gate_exemption_log ADD COLUMN IF NOT EXISTS changed_by_user_id BIGINT;
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT;
+ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT;
+ALTER TABLE asset_intercept_rules ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT;
+ALTER TABLE company_scope ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT;

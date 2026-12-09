@@ -117,6 +117,11 @@ func (i *Interceptor) Exemptions() ([]db.TargetExemption, string, error) {
 // port between 1 and 65535. It returns the list as stored (hosts normalised,
 // duplicates dropped) and its digest.
 func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string) ([]db.TargetExemption, string, error) {
+	return i.SetExemptionsAs(list, changedBy, nil)
+}
+
+// SetExemptionsAs is SetExemptions that also records the user who made the change.
+func (i *Interceptor) SetExemptionsAs(list []db.TargetExemption, changedBy string, userID *int64) ([]db.TargetExemption, string, error) {
 	out := []db.TargetExemption{}
 	seen := map[string]bool{}
 	for _, e := range list {
@@ -140,7 +145,7 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 		return nil, "", err
 	}
 	digest := digestInput(raw)
-	if err := i.db.ReplaceTargetExemptions(out, changedBy, digest); err != nil {
+	if err := i.db.ReplaceTargetExemptionsAs(out, changedBy, digest, userID); err != nil {
 		return nil, "", err
 	}
 	return out, digest, nil

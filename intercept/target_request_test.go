@@ -845,6 +845,26 @@ func TestAttachedWaiterRequeuesAfterMergedDenial(t *testing.T) {
 // The request rows of a conversation go with it (cascade). A waiter that finds
 // its row gone stops with a block.
 func TestWaiterStopsWhenRowDeleted(t *testing.T) {
+	waiterEndsWhenRowGoes(t, func(d *db.DB, convID, pendingID int64) {
+		if _, err := d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pendingID); err != nil {
+			t.Fatal(err)
+		}
+	}, TargetGateUnavailable)
+}
+
+// Deleting the conversation keeps its requests (migration 9007) and closes the open ones as
+// denied by the system, so the call that waits on one is told the request was denied.
+func TestWaiterStopsWhenConversationDeleted(t *testing.T) {
+	waiterEndsWhenRowGoes(t, func(d *db.DB, convID, pendingID int64) {
+		if err := d.DeleteConversation(convID); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pendingID) })
+	}, TargetDenied)
+}
+
+func waiterEndsWhenRowGoes(t *testing.T, end func(d *db.DB, convID, pendingID int64), want string) {
+	t.Helper()
 	d := targetTestDB(t)
 	ic := New(d)
 	conv, err := d.CreateConversation("assistant", fmt.Sprintf("target wait %d", time.Now().UnixNano()), nil)
@@ -864,11 +884,9 @@ func TestWaiterStopsWhenRowDeleted(t *testing.T) {
 	if err := d.QueryRow(`SELECT count(*) FROM conversation_activities WHERE conversation_id=$1 AND kind='intercept_request'`, conv.ID).Scan(&cards); err != nil || cards != 1 {
 		t.Fatalf("%d approval cards in the conversation (%v), want 1", cards, err)
 	}
-	if err := d.DeleteConversation(conv.ID); err != nil {
-		t.Fatal(err)
-	}
-	if res := result(t, call); res.Code != TargetGateUnavailable || res.PendingID != id {
-		t.Fatalf("call whose request was deleted: %+v, want %s", res, TargetGateUnavailable)
+	end(d, conv.ID, id)
+	if res := result(t, call); res.Code != want || res.PendingID != id {
+		t.Fatalf("call whose request ended: %+v, want %s", res, want)
 	}
 }
 

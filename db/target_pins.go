@@ -144,11 +144,18 @@ WHERE `+targetPinScope+` ORDER BY id DESC`, scope.TaskID, scope.ConversationID)
 // returns the pin as it is afterwards (nil when scope has no such pin). Revoking
 // a pin that is no longer active changes nothing.
 func (d *DB) RevokeTargetPin(scope TargetScopeRef, pinID int64) (*TargetPin, error) {
+	return d.RevokeTargetPinBy(scope, pinID, nil)
+}
+
+// RevokeTargetPinBy is RevokeTargetPin that records who revoked the pin
+// (revoked_by_user_id; nil when no signed-in user did). The reason stays
+// "operator": it says a person revoked it, not which one.
+func (d *DB) RevokeTargetPinBy(scope TargetScopeRef, pinID int64, by *int64) (*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
-	if _, err := d.Exec(`UPDATE target_pins SET status='revoked', revoked_at=now(), revoked_reason=$4
-WHERE `+targetPinScope+` AND id=$3 AND status='active'`, scope.TaskID, scope.ConversationID, pinID, TargetPinRevokedByOperator); err != nil {
+	if _, err := d.Exec(`UPDATE target_pins SET status='revoked', revoked_at=now(), revoked_reason=$4, revoked_by_user_id=$5
+WHERE `+targetPinScope+` AND id=$3 AND status='active'`, scope.TaskID, scope.ConversationID, pinID, TargetPinRevokedByOperator, by); err != nil {
 		return nil, err
 	}
 	p, err := scanTargetPin(d.QueryRow(`SELECT `+targetPinCols+` FROM target_pins
@@ -172,6 +179,19 @@ WHERE task_id=$1 AND status='active'`, taskID, TargetPinRevokedTaskDeleted)
 func revokeConversationPins(tx *sql.Tx, convIDs []int64) error {
 	_, err := tx.Exec(`UPDATE target_pins SET status='revoked', revoked_at=now(), revoked_reason=$2
 WHERE conversation_id=ANY($1::bigint[]) AND status='active'`, convIDs, TargetPinRevokedConversationDelete)
+	return err
+}
+
+// settleConversationRequests closes the open approval requests of conversations that
+// are being deleted: denied by the system. The rows stay as history, with no
+// conversation (the reference is ON DELETE SET NULL); an open one would otherwise sit
+// in the approval queue for good, with nobody left to answer it. It runs before
+// the delete, which clears the reference the requests are found by.
+func settleConversationRequests(tx *sql.Tx, convIDs []int64) error {
+	_, err := tx.Exec(`UPDATE intercept_pending SET status='denied', decided_at=NOW(), decided_by='system',
+	audit=CASE WHEN audit IS NULL THEN NULL ELSE audit ||
+	'{"effective_action":"deny","decision_reason":"conversation deleted","execution_status":"not_executed"}'::jsonb END
+WHERE conversation_id=ANY($1::bigint[]) AND status='pending'`, convIDs)
 	return err
 }
 
@@ -362,6 +382,13 @@ type TargetAddresses struct {
 // approves it): on approval, resolved gives the addresses to pin when the
 // request displays none. A request that displays addresses ignores resolved.
 func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+	return d.ResolveTargetRequestAs(id, allowed, approver, remoteAddr, resolved, nil)
+}
+
+// ResolveTargetRequestAs is ResolveTargetRequestWith that also records the user
+// behind the decision, on the request and on the pin it creates. userID is nil when
+// no signed-in user took it (a press in a chat app).
+func (d *DB) ResolveTargetRequestAs(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses, userID *int64) (pin *TargetPin, ok bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, false, err
@@ -433,7 +460,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 				return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
 			}
 		}
-		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
+		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr, userID); err != nil {
 			return nil, false, err
 		}
 		status, action = "allowed", "allow"
@@ -459,8 +486,8 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	if err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human',
-	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch); err != nil {
+	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human', decided_by_user_id=$4,
+	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch, userID); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -475,7 +502,7 @@ var ErrTargetPinEmpty = errors.New("the target request lists no resolved address
 
 // writeTargetPin inserts the pin an approved request creates and fills the
 // request's target with what was pinned. The only writer of target_pins rows.
-func writeTargetPin(tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, approver, remoteAddr string) (*TargetPin, error) {
+func writeTargetPin(tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, approver, remoteAddr string, userID *int64) (*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
@@ -525,10 +552,10 @@ WHERE `+targetPinScope+` AND host=$3 AND port=$4 AND status='active' FOR UPDATE`
 		resolvedAt = time.Now().UTC()
 	}
 	pin, err := scanTargetPin(tx.QueryRow(`
-INSERT INTO target_pins(task_id, conversation_id, host, port, version, pinned_ips, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective)
-VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11, $12)
+INSERT INTO target_pins(task_id, conversation_id, host, port, version, pinned_ips, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective, decided_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11, $12, $13)
 RETURNING `+targetPinCols,
-		taskID, convID, t.Host, t.Port, version, pinned, t.Resolver, resolvedAt, interceptID, approver, remoteAddr, t.NameOnlyEffective))
+		taskID, convID, t.Host, t.Port, version, pinned, t.Resolver, resolvedAt, interceptID, approver, remoteAddr, t.NameOnlyEffective, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -598,6 +625,12 @@ func (d *DB) TargetExemptions() (list []TargetExemption, raw string, err error) 
 // change to target_gate_exemption_log, in one transaction. digest identifies
 // the new list in the log and in the audit of the calls that use it.
 func (d *DB) ReplaceTargetExemptions(list []TargetExemption, changedBy, digest string) error {
+	return d.ReplaceTargetExemptionsAs(list, changedBy, digest, nil)
+}
+
+// ReplaceTargetExemptionsAs is ReplaceTargetExemptions that also records the user
+// who changed the list (changed_by_user_id; nil when no signed-in user did).
+func (d *DB) ReplaceTargetExemptionsAs(list []TargetExemption, changedBy, digest string, userID *int64) error {
 	if list == nil {
 		list = []TargetExemption{}
 	}
@@ -624,8 +657,8 @@ INSERT INTO settings(key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, SettingTargetExemptHosts, string(after)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO target_gate_exemption_log(changed_by, before, after, digest)
-VALUES ($1, $2::jsonb, $3::jsonb, $4)`, changedBy, before, string(after), digest); err != nil {
+	if _, err := tx.Exec(`INSERT INTO target_gate_exemption_log(changed_by, before, after, digest, changed_by_user_id)
+VALUES ($1, $2::jsonb, $3::jsonb, $4, $5)`, changedBy, before, string(after), digest, userID); err != nil {
 		return err
 	}
 	return tx.Commit()

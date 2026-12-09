@@ -702,6 +702,44 @@ func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]stri
 	return warnings, nil
 }
 
+// clearMissingUsers sets col to NULL on archived rows that name a user who was deleted
+// since the archive was made, so the restore does not break on the reference. A row
+// keeps what else it says (the text next to the id still names the person).
+func clearMissingUsers(tx *sql.Tx, rows []map[string]any, col string) error {
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, row := range rows {
+		if id, ok := jsonInt64(row[col]); ok && id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	existing, err := tx.Query(`SELECT id FROM users WHERE id = ANY($1::bigint[])`, ids)
+	if err != nil {
+		return err
+	}
+	defer existing.Close()
+	for existing.Next() {
+		var id int64
+		if err := existing.Scan(&id); err != nil {
+			return err
+		}
+		delete(seen, id)
+	}
+	if err := existing.Err(); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if id, ok := jsonInt64(row[col]); ok && seen[id] {
+			row[col] = nil
+		}
+	}
+	return nil
+}
+
 func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	rows, err := decodeArchiveRows(raw)
 	if err != nil {
@@ -760,6 +798,9 @@ func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 	rows, err := decodeArchiveRows(raw)
 	if err != nil {
+		return err
+	}
+	if err := clearMissingUsers(tx, rows, "decided_by_user_id"); err != nil {
 		return err
 	}
 	for _, row := range rows {

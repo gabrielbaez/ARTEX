@@ -226,6 +226,9 @@ func (d *DB) DeleteConversation(id int64) error {
 	if err := revokeConversationPins(tx, []int64{id}); err != nil {
 		return err
 	}
+	if err := settleConversationRequests(tx, []int64{id}); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM conversations WHERE id=$1`, id); err != nil {
 		return err
 	}
@@ -244,6 +247,10 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// Before the delete: it clears the reference the open requests are found by.
+	if err := settleConversationRequests(tx, ids); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
 	if err != nil {
 		return nil, err

@@ -164,16 +164,18 @@ AND contype IN ('c','f','p','u') ORDER BY 1`,
 		"uq_intercept_pending_target",
 		"uq_target_pins_active",
 		"idx_target_pins_scope",
-		// The cascade stays: no constraint migration.
-		"intercept_pending intercept_pending_conversation_id_fkey f c",
+		// Migration 9007: a conversation's approvals outlive it (ON DELETE SET NULL).
+		"intercept_pending intercept_pending_conversation_id_fkey f n",
 	} {
 		if !strings.Contains(first, want) {
 			t.Errorf("schema snapshot lacks %q:\n%s", want, first)
 		}
 	}
-	// Only primary keys on the new tables: no CHECK, no foreign key.
+	// Only primary keys on the new tables: no CHECK, no foreign key to a task, a
+	// conversation or a request; the references to users (migration 9007) say who decided.
 	for line := range strings.SplitSeq(first, "\n") {
-		if (strings.HasPrefix(line, "target_pins ") || strings.HasPrefix(line, "target_gate_exemption_log ")) && !strings.Contains(line, "_pkey p ") {
+		if (strings.HasPrefix(line, "target_pins ") || strings.HasPrefix(line, "target_gate_exemption_log ")) &&
+			!strings.Contains(line, "_pkey p ") && !strings.Contains(line, "_user_id_fkey f n") {
 			t.Errorf("unexpected constraint on a target-gate table: %s", line)
 		}
 	}
@@ -793,7 +795,8 @@ func TestConversationDeleteRevokesPinsInSameTx(t *testing.T) {
 	scope := TargetScopeRef{ConversationID: conv.ID}
 	pin := approveTarget(t, d, scope, "app.example.com", 443, "203.0.113.7")
 	kept := approveTarget(t, d, TargetScopeRef{ConversationID: other.ID}, "app.example.com", 443, "203.0.113.7")
-	openTargetRequest(t, d, scope, "new.example.com", 443, "203.0.113.20")
+	openID, _ := openTargetRequest(t, d, scope, "new.example.com", 443, "203.0.113.20")
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, openID) })
 	if pin.ConversationID == nil || *pin.ConversationID != conv.ID || pin.TaskID != nil {
 		t.Fatalf("conversation pin = %+v", pin)
 	}
@@ -829,13 +832,18 @@ func TestConversationDeleteRevokesPinsInSameTx(t *testing.T) {
 		!slices.Equal(pins[0].PinnedIPs, []string{"203.0.113.7"}) || pins[0].DecidedBy != "ARTEX" || pins[0].InterceptID == nil {
 		t.Fatalf("pins of the deleted conversation = %+v, %v; want one revoked pin, still readable", pins, err)
 	}
+	// Migration 9007: the requests of the conversation are evidence, so they outlive it, with
+	// no conversation. The approved one keeps its decision, the open one was closed.
 	var rows int
 	if err := d.QueryRow(`SELECT count(*) FROM intercept_pending WHERE conversation_id=$1`, conv.ID).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("%d request rows left after the delete (%v), want 0: the cascade stays", rows, err)
+		t.Fatalf("%d request rows still name the deleted conversation (%v), want 0", rows, err)
 	}
-	// The pin names a request row that is gone; it is kept as a plain number.
-	if gone, err := d.GetInterceptPending(*pins[0].InterceptID); err != nil || gone != nil {
-		t.Fatalf("request row of the pin = %+v, %v; want gone", gone, err)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, *pins[0].InterceptID) })
+	if row, err := d.GetInterceptPending(*pins[0].InterceptID); err != nil || row == nil || row.ConversationID != nil || row.Status != "allowed" {
+		t.Fatalf("request row of the pin = %+v, %v; want kept as allowed, with no conversation", row, err)
+	}
+	if row, err := d.GetInterceptPending(openID); err != nil || row == nil || row.ConversationID != nil || row.Status != "denied" || row.DecidedBy != "system" {
+		t.Fatalf("open request of the deleted conversation = %+v, %v; want closed by the system, with no conversation", row, err)
 	}
 	if active, err := d.ActiveTargetPins(TargetScopeRef{ConversationID: other.ID}, "app.example.com", 443); err != nil || len(active) != 1 || active[0].ID != kept.ID {
 		t.Fatalf("the pin of another conversation was touched: %+v, %v", active, err)
