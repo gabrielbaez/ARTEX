@@ -523,6 +523,9 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	// Only the trigger queue runs a conversation through here: tasks its agent
+	// spawns are attributed to the trigger, not to a person.
+	ctx = withTriggerRun(ctx)
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)

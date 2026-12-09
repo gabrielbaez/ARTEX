@@ -26,7 +26,7 @@ type goalSpec struct {
 //     then engine.Run once done — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
 //
 // Asynchronous (goroutine) so the caller returns immediately; both paths behave the same: the task exists in seconds and goals decompose in the background.
-func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
+func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool, by *Principal) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
@@ -36,7 +36,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 		s.seedFirstIntent(t)
 	}
 	s.engine.decInflight(t.ID)
-	if _, err := s.admitTask(t, "bootstrap"); err != nil {
+	if _, err := s.admitTaskBy(t, "bootstrap", by); err != nil {
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
 	}
 }
@@ -114,18 +114,30 @@ func (s *Server) runningTaskCount(excludeID string) int {
 // admitTask is the single admission path for new, resumed, rerun and follow-up
 // work. It atomically either starts the task or appends it to the persistent FIFO
 // queue. mode is bootstrap for a freshly-created task and resume otherwise.
+// This form is an automated admission: the task's last starter stays as it is.
 func (s *Server) admitTask(t *Task, mode string) (queued bool, err error) {
-	return s.admitTaskWhen(t, mode, false, false)
+	return s.admitTaskBy(t, mode, nil)
+}
+
+// admitTaskBy is admitTask for a start, resume or revive a person asked for: by
+// is recorded as the task's last starter when the request is admitted or queued
+// (at request time, so a queued task keeps who asked, not when a slot opened).
+func (s *Server) admitTaskBy(t *Task, mode string, by *Principal) (queued bool, err error) {
+	return s.admitTaskFor(t, mode, false, false, by)
 }
 
 // admitPausedTask is the task-control resume path. The paused precondition is
 // checked under the same scheduler lock as admission so a concurrent pause,
 // dequeue or FIFO promotion cannot leave database and Engine state divergent.
-func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", true, false)
+func (s *Server) admitPausedTask(t *Task, by *Principal) (queued bool, err error) {
+	return s.admitTaskFor(t, "resume", true, false, by)
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
+	return s.admitTaskFor(t, mode, requirePaused, blockTimeoutRevive, nil)
+}
+
+func (s *Server) admitTaskFor(t *Task, mode string, requirePaused, blockTimeoutRevive bool, by *Principal) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -215,7 +227,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if wasTerminal {
 		status = "running"
 	}
-	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
+	if err := s.m.ApplyTaskAdmissionBy(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, by.userIDPtr()); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}
@@ -391,11 +403,11 @@ func (s *Server) reconcileConcurrency() {
 //
 // Why revival must be explicit: the terminal-state gate of the planner/worker loops (engine.go)
 // swallows ordinary notifies — graph edits + Notify cannot wake a task judged complete; after a restart its goroutine may be gone, hence Run.
-func (s *Server) reviveTask(t *Task) {
+func (s *Server) reviveTask(t *Task, by *Principal) {
 	if t == nil {
 		return
 	}
-	if _, err := s.admitTask(t, "resume"); err != nil {
+	if _, err := s.admitTaskBy(t, "resume", by); err != nil {
 		log.Printf("[revive] task %s failed to revive: %v", t.ID, err)
 	}
 }

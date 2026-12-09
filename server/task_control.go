@@ -95,6 +95,14 @@ func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, er
 }
 
 func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
+	return s.applyTaskControlFor(t, action, pauseCause, nil)
+}
+
+// applyTaskControlFor is applyTaskControlWithCause for a request made by by: a
+// person's resume (or resume_planning of a paused task) records them as the
+// task's last starter. Every automated caller (chat bridge, orchestrator,
+// sandbox guard, scheduler) passes nil and leaves the starter untouched.
+func (s *Server) applyTaskControlFor(t *Task, action string, pauseCause error, by *Principal) (taskControlResult, error) {
 	if t == nil {
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
@@ -145,7 +153,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state.
-		queued, err := s.admitPausedTask(t)
+		queued, err := s.admitPausedTask(t, by)
 		if err != nil {
 			return out, err
 		}
@@ -159,7 +167,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		// A paused task takes the full resume, which clears the planner
 		// recovery state as well. Otherwise only planning is resumed.
 		if t.lifecycleSnapshot().Paused {
-			return s.applyTaskControlWithCause(t, "resume", pauseCause)
+			return s.applyTaskControlFor(t, "resume", pauseCause, by)
 		}
 		s.concMu.Lock()
 		defer s.concMu.Unlock()
@@ -294,6 +302,10 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 }
 
 func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	var req struct {
 		TaskIDs []string `json:"task_ids"`
@@ -326,7 +338,7 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 			continue
 		}
-		result, err := s.applyTaskControl(t, req.Action)
+		result, err := s.applyTaskControlFor(t, req.Action, agent.AbortPausedByUser, by)
 		if err != nil {
 			item.Error = err.Error()
 		} else {
