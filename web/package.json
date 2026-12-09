@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:static": "NEXT_EXPORT=1 next build",
+    "build:static": "NEXT_EXPORT=1 next build && node scripts/csp-hashes.mjs out",
     "start": "next start",
     "lint": "biome lint",
     "format": "biome format --write",
@@ -22,6 +22,7 @@
     "test:bash": "node --test src/lib/bash-exit-status.test.mjs",
     "test:sse": "node --test scripts/sse.test.mjs",
     "test:auth": "node --test scripts/auth.test.mjs",
+    "test:csp": "node --test scripts/csp-hashes.test.mjs",
     "test:navigation": "node --test src/lib/navigation.test.mjs",
     "test:chat-filter": "node --test src/lib/chat-agent-filter.test.mjs",
     "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs",

@@ -32,7 +32,20 @@ func (s *Server) webuiHandler() http.Handler {
 	if err != nil {
 		panic(err)
 	}
+	// A dist without the manifest (copied from an old build, or one that skipped
+	// `npm run build:static`) must fail loudly: serving it with no script-src
+	// would be a silent downgrade, and with an empty one a blank page.
+	manifest, err := fs.ReadFile(root, cspManifestName)
+	if err != nil {
+		panic("embedded UI has no " + cspManifestName + ": rebuild with `cd web && npm run build:static`")
+	}
+	hashes, err := parseCSPManifest(manifest)
+	if err != nil {
+		panic(err)
+	}
+	csp := consoleCSP(hashes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", csp)
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if p == "" {
 			p = "index.html"
