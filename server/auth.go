@@ -61,7 +61,7 @@ const (
 // unauthenticated request through on a database error, overwriting the admin password.
 const errDataSourceUnavailable = "Data source temporarily unavailable, please retry later"
 
-// pwdState values. The zero value is unread, which still accepts a valid token
+// pwdState values. The zero value is unread, which still accepts a token
 // at version 0. unreadable means a startup read failed and every token is rejected.
 const (
 	pwdUnread int32 = iota
@@ -261,12 +261,13 @@ func verifyJWT(tokenStr string, key []byte, version int64) bool {
 }
 
 // verifiedClaims returns the claims of tokenStr when it is a valid,
-// non-expired session token (parseSessionJWT). version 0 means no password
-// change is stored yet, and any valid token is accepted. A later version
-// requires the token's pwd claim to equal it.
+// non-expired session token (parseSessionJWT) whose pwd claim equals the
+// password version. Version 0 (no password change stored yet) accepts only
+// tokens issued at version 0, so a lost version row does not bring back the
+// tokens a later version ended.
 func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims, bool) {
 	claims, ok := parseSessionJWT(tokenStr, key)
-	if !ok || (version > 0 && claims.Pwd != version) {
+	if !ok || claims.Pwd != version {
 		return nil, false
 	}
 	return claims, true
@@ -1437,6 +1438,13 @@ func (s *Server) sessionVersion() (version int64, ok bool) {
 	return s.pwdVersion.Load(), true
 }
 
+// loginUserKey is the key of the per-username limiter: the name as the lookup
+// reads it (case-insensitive, trimmed), cut so a long name cannot cost memory.
+func loginUserKey(username string) string {
+	name := strings.ToLower(strings.TrimSpace(username))
+	return "user:" + name[:min(len(name), 128)]
+}
+
 // dummyBcryptHash (cost 10, as the hashes ARTEX writes) is what login compares
 // the password with when the user does not exist, is disabled or has no
 // password, so those attempts take as long as a wrong password and the reply
@@ -1446,8 +1454,11 @@ const dummyBcryptHash = "$2a$10$05/BfXCrdVj1uVazgZ0ufup48YWgCzzjVU/LkjctH/kOd4VI
 // POST /api/auth/login — validates username/password against the users table
 // (through sessionStore, a field on Server so tests can run it without
 // PostgreSQL) and returns a JWT. Every attempt counts against the caller's IP
-// (s.loginLimit, keyed by clientIP) and a successful one clears it. There is
-// no per-account lockout and no password length check here. An unknown user, a
+// (s.loginLimit, keyed by clientIP) and a successful one clears it. A failed
+// password check also counts against the username (s.userLimit, whatever the
+// name, existing or not): past its ceiling the username is refused with 429,
+// for a block that ends at a fixed time however often it is tried meanwhile.
+// There is no password length check here. An unknown user, a
 // user without a password (single sign-on only) and a wrong password get the
 // same reply after one bcrypt comparison each. A disabled user who gives the
 // right password gets 403; one who does not, the same reply as any wrong
@@ -1472,6 +1483,16 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, "Invalid request format")
+		return
+	}
+	// The username is limited too (userLimit), whatever it names: the reply is
+	// the same for an account that does not exist. Asking only reads the limit;
+	// a failed password check below is what counts.
+	userKey := loginUserKey(req.Username)
+	if wait := s.userLimit.wait(userKey); wait > 0 {
+		secs := setRetryAfter(w, wait)
+		s.auditLimited(r, db.AuditEvent{Event: auditEventLogin, Outcome: db.AuditFailure, Reason: auditReasonRateLimited})
+		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
 		return
 	}
 	store := s.sessionStore()
@@ -1503,6 +1524,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		hash = u.PasswordHash
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil || !hasPassword {
+		s.userLimit.fail(userKey)
 		s.auditLogin(r, u, req.Username, db.AuditFailure, auditReasonBadCredentials)
 		writeErr(w, 401, "Incorrect username or password")
 		return
@@ -1520,5 +1542,6 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	// user) or 503 must not give the caller's IP a fresh budget for guessing
 	// another account's password.
 	s.loginLimit.reset(ip)
+	s.userLimit.reset(userKey)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }

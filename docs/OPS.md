@@ -187,6 +187,14 @@ operators:
 A role change reaches an open session within two seconds, and at once for the user's
 next sign-in.
 
+**Running tasks.** The cap on simultaneously running tasks (Tasks settings, `task_concurrency_enabled`
+and `task_concurrency_limit`) is off on an install with one enabled person, as it always was; the ARTEX break-glass
+account is not counted, so one SSO user plus ARTEX is still one. While an install has more
+than one enabled person and nobody has saved the switch, it is on
+with a limit of 3 (or the saved limit): more tasks wait in the queue and start in order as slots
+free up. Saving the switch, on or off, always wins. Tasks that were already running when
+the second user appeared keep running; only new admissions queue.
+
 While a provider is active the Telegram chat bot only reads: it does not
 decide approvals, control tasks or start chats, because it acts as the bot, not as a
 signed-in user. Its reply says so, and the server logs it once. Without single
@@ -278,19 +286,60 @@ only in local mode.
 Back up `keys/secret.key` and `keys/jwt.key` (`scripts/backup.sh --with-keys`, section 3):
 a restored database without `secret.key` cannot open the client secret.
 
+### Sign-in limits and sign-out
+
+- **Login attempts** (`POST /api/auth/login`, local mode) are limited twice, both in
+  memory: 10 attempts per minute per client IP, and 30 per minute per username (any
+  spelling of the name; a name that does not exist counts too, so the reply never says
+  whether an account exists). The IP limit counts every attempt; the username limit counts
+  failed password checks only. Past a limit the answer is 429 with `Retry-After`. A
+  block ends at the time it was set for: attempts during it, right or wrong, are refused
+  and change nothing, so retrying does not extend it. It starts at one minute and
+  doubles each time a fresh run of failures trips it again after the block ended, up to
+  15 minutes (the IP limit still doubles on attempts made while blocked). A successful
+  login clears both counters. The username limit means someone who sends 30 wrong
+  passwords a minute can keep that one account from signing in with a password, one
+  block at a time (at most 15 minutes each); a restart clears it, and single sign-on and
+  break-glass recovery (`-identity-recover`) do not depend on it. Behind a proxy set `ARTEX_TRUSTED_PROXIES` or every user shares the
+  proxy's IP.
+- **Signing out of ARTEX does not sign out of Okta (or any provider).** Logout revokes
+  the ARTEX session row only; ARTEX does not call the provider's `end_session_endpoint`
+  and does not keep the ID token that RP-initiated logout needs as `id_token_hint`. On
+  a shared workstation the next "Sign in with SSO" is silent while the provider's own
+  session lives, so the next person gets the previous user's account. The provider's
+  session length is set in Okta (Security, Global Session Policy; sign-in policy of the
+  app). Until ARTEX stores the ID token for RP-initiated logout, tell users to sign out
+  of Okta as well on shared machines, or shorten that policy. The idle limit
+  (`idle_ttl_seconds`) and `session_ttl_seconds` bound the ARTEX side only.
+
 ## Rotating `jwt.key` and `secret.key`
 
 Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for
-example after running unisolated or after an incident):
+example after running unisolated or after an incident). The script is not part of the
+image, and the database settings come from the container's own environment, so with
+Docker Compose copy the script into the running container and run it there, then
+restart (checked end to end against a throwaway database: seal a secret, rotate,
+restart, read it back):
 
 ```bash
-# With PostgreSQL (re-encrypts all enc:v1:* rows and bumps auth.password_version atomically):
-ARTEX_PG_DSN="$ARTEX_PG_DSN" scripts/rotate-secrets.sh --key-dir ./keys
-
-# Inside Docker Compose:
-docker compose exec artex /app/scripts/rotate-secrets.sh --key-dir /app/keys --dsn "$ARTEX_PG_DSN" --artex-bin /app/artex
+# Docker Compose (run from the project directory; ./keys is the /app/keys volume):
+docker compose cp scripts/rotate-secrets.sh artex:/tmp/rotate-secrets.sh
+docker compose exec artex bash /tmp/rotate-secrets.sh --key-dir /app/keys --artex-bin /app/artex
 docker compose restart artex
+
+# On a host with the artex binary, from the repository (re-encrypts all enc:v1:* rows and
+# bumps auth.password_version atomically); the DSN comes from --dsn, ARTEX_PG_DSN,
+# ARTEX_PG_HOST/USER/PASSWORD/DBNAME or the config file, as for artex itself:
+scripts/rotate-secrets.sh --key-dir ./keys --dsn "postgres://USER:PASSWORD@HOST:5432/DBNAME?sslmode=disable"
 ```
+
+Do not pass `--dsn "$ARTEX_PG_DSN"` to `docker compose exec`: the host shell expands it
+before the container sees it, and Compose does not set `ARTEX_PG_DSN`. Between the
+script finishing and the restart the running server still holds the old key, so
+restart straight away. The script stops without changing either key file when the
+database cannot be reached or no database is configured, and it refuses when
+`ARTEX_SECRET_KEY` is set (artex then ignores `secret.key`); `--files-only` rotates the
+files alone and is only right when no database holds sealed values.
 
 What the script does:
 1. Tightens `--key-dir` to `0700` and stages new `jwt.key` and `secret.key` files

@@ -360,7 +360,7 @@ const (
 	// settingLLMPoolBindFallback only matters while failover is on: off by default, an agent/task explicitly bound to a profile uses only it and fails hard; on, a failing bound profile falls back to the chain.
 	settingLLMPoolOn           = "llm_pool_enabled"
 	settingLLMPoolBindFallback = "llm_pool_bind_fallback"
-	// Task concurrency cap: switch + limit. Off by default; when on the default limit is 5 (see defaultConcurrencyLimit).
+	// Task concurrency cap: switch + limit. Unset: off for one enabled user, on with limit 3 for more (see ConcurrencyLimit). An admin's saved switch wins; its default limit is 5 (see defaultConcurrencyLimit).
 	settingConcurrencyOn    = "task_concurrency_enabled"
 	settingConcurrencyLimit = "task_concurrency_limit"
 	// Experimental: noa model-driven context compaction (norma v0.4.0). Off by default —
@@ -391,14 +391,27 @@ const (
 	defaultConcurrencyLimit = 5
 )
 
+// multiUserConcurrencyLimit is the cap an install with more than one enabled
+// user gets while no admin has chosen one (epic H8).
+const multiUserConcurrencyLimit = 3
+
 // ConcurrencyLimit returns whether the simultaneous-running-task cap is enabled and
 // its limit (default 5 when enabled but unset). limit is always >=1 when enabled.
+// An admin's saved switch always wins. While none is saved, a single-user
+// install has no cap (as before) and an install with more than one enabled
+// user has one of multiUserConcurrencyLimit, or the saved limit. A failed user
+// count counts as one user: the cap stays off, as it was.
 func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
-	on, _, _ := m.pg.GetSetting(settingConcurrencyOn)
-	if strings.TrimSpace(on) != "true" {
+	on, saved, _ := m.pg.GetSetting(settingConcurrencyOn)
+	limit = defaultConcurrencyLimit
+	if !saved {
+		if n, err := m.pg.CountEnabledUsers(); err != nil || n < 2 {
+			return false, 0
+		}
+		limit = multiUserConcurrencyLimit
+	} else if strings.TrimSpace(on) != "true" {
 		return false, 0
 	}
-	limit = defaultConcurrencyLimit
 	if v, ok, _ := m.pg.GetSetting(settingConcurrencyLimit); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
 			limit = n
