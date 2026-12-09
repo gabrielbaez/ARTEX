@@ -327,9 +327,12 @@ ORDER BY u.id FOR UPDATE OF u`, RoleAdmin)
 	return true, tx.Commit()
 }
 
-// CountEnabledUsers returns how many users are not disabled.
+// CountEnabledUsers returns how many people can sign in: users that are not
+// disabled, without the break-glass account. That account exists on every
+// install as the way back in, so counting it would make one person plus ARTEX
+// look like a team.
 func (d *DB) CountEnabledUsers() (n int, err error) {
-	err = d.QueryRow(`SELECT count(*) FROM users WHERE disabled_at IS NULL`).Scan(&n)
+	err = d.QueryRow(`SELECT count(*) FROM users WHERE disabled_at IS NULL AND NOT is_break_glass`).Scan(&n)
 	return n, err
 }
 

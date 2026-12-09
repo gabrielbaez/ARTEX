@@ -435,3 +435,35 @@ func TestUsersStore(t *testing.T) {
 		}
 	})
 }
+
+// CountEnabledUsers counts the people who can sign in: not the break-glass
+// account, and not a disabled user. On a fresh database (only ARTEX) it is 0.
+func TestCountEnabledUsersLeavesOutBreakGlassAndDisabled(t *testing.T) {
+	_, d := openScratch(t, "users_count")
+	mustBreakGlass(t, d)
+	want := func(step string, n int) {
+		t.Helper()
+		if got, err := d.CountEnabledUsers(); err != nil || got != n {
+			t.Fatalf("%s: CountEnabledUsers = %d, %v; want %d", step, got, err, n)
+		}
+	}
+	want("only the break-glass account", 0)
+	a, err := d.CreateUser(NewUser{Username: "count-a", Source: UserSourceOIDC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want("one person and ARTEX", 1)
+	b, err := d.CreateUser(NewUser{Username: "count-b", Source: UserSourceOIDC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want("two people and ARTEX", 2)
+	if ok, err := d.DisableUser(b.ID); !ok || err != nil {
+		t.Fatalf("DisableUser = %v, %v", ok, err)
+	}
+	want("one person disabled", 1)
+	if ok, err := d.DisableUser(a.ID); !ok || err != nil {
+		t.Fatalf("DisableUser = %v, %v", ok, err)
+	}
+	want("every person disabled", 0)
+}
