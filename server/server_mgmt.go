@@ -279,6 +279,14 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			s.abortTaskDelete(id)
 		}
 	}()
+	// The creator was read before the barrier: a delete that ran between that
+	// read and here has removed the task, and DeleteTask of a task that is gone
+	// succeeds quietly, which would answer 200 and write a second task.deleted
+	// event under the wrong person's name. Read it again under the barrier.
+	if _, err := s.taskCreatorForDelete(id); err != nil {
+		writeDeleteLookupError(w, err)
+		return
+	}
 
 	// Main-agent runs use a separate context from planner/workers. Cancel it, then
 	// wait until both execution domains have returned before removing transcripts.
