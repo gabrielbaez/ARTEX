@@ -23,7 +23,7 @@ func TestTaskScopeEvents(t *testing.T) {
 
 	e.reached("add scope", "POST", base, fmt.Sprintf(`{"kind":"subdomain","value":%q,"reason":"r"}`, host), e.approverTok, 200)
 	ev := e.one("decision.scope_approved", "task", e.approver)
-	if strconv.FormatInt(detailInt(t, ev, "task_id"), 10) != task.ID || detailStr(t, ev, "kind") != "subdomain" {
+	if strconv.FormatInt(detailInt(t, ev, "task_id"), 10) != task.ID || detailStr(t, ev, "kind") != "subdomain" || detailStr(t, ev, "value") != host {
 		t.Fatalf("detail = %+v", ev.Detail)
 	}
 	var rowID int64
