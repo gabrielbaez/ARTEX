@@ -17,6 +17,14 @@
 -- A user is disabled, not deleted; if one is deleted anyway the references become NULL and
 -- the chat stays (an admin sees it as unowned).
 --
+-- intercept_pending.from_chat remembers that an approval request came from a chat, because
+-- deleting the chat sets conversation_id to NULL and the request outlives it. Its transcript
+-- fields (the message, the context, the judge's input and output) stay the chat's: the server
+-- shows them to nobody but admins once the chat is gone. Rows from before this migration are
+-- marked when they name a chat, or name neither a chat nor a task (a chat that was deleted
+-- before this migration). A deleted chat's request that also names a task cannot be told apart
+-- from a task request and stays unmarked.
+--
 -- The two columns are also created by schema.sql, which runs before any migration and before
 -- users exists; this file adds the references. Idempotent: ADD COLUMN IF NOT EXISTS, each
 -- named constraint is dropped and added again, CREATE ... IF NOT EXISTS.
@@ -34,6 +42,10 @@ ALTER TABLE conversation_activities ADD CONSTRAINT conversation_activities_sende
 -- Deleting a user finds the rows that name them without reading the whole table.
 CREATE INDEX IF NOT EXISTS idx_conv_act_sender ON conversation_activities(sender_user_id)
     WHERE sender_user_id IS NOT NULL;
+
+ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS from_chat BOOLEAN NOT NULL DEFAULT false;
+UPDATE intercept_pending SET from_chat = true
+    WHERE NOT from_chat AND (conversation_id IS NOT NULL OR task_id IS NULL);
 
 CREATE TABLE IF NOT EXISTS chat_view_marks (
     session_id      TEXT   NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,

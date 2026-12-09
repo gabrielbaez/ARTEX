@@ -267,7 +267,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if !s.wsGuard(w, r, cp, convNeedRead) {
+	if _, ok := s.wsGuard(w, r, cp, wsOpRead); !ok {
 		return
 	}
 	rel, err := wsConfinedRel(cp)
@@ -374,7 +374,7 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if !s.wsGuard(w, r, cp, convNeedRead) {
+	if _, ok := s.wsGuard(w, r, cp, wsOpRead); !ok {
 		return
 	}
 	abs := cp.realPath
@@ -478,7 +478,7 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if !s.wsGuard(w, r, cp, convNeedModerate) {
+	if _, ok := s.wsGuard(w, r, cp, wsOpWrite); !ok {
 		return
 	}
 	rel, err := wsConfinedRel(cp)
@@ -514,7 +514,7 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if !s.wsGuard(w, r, cp, convNeedModerate) {
+	if _, ok := s.wsGuard(w, r, cp, wsOpWrite); !ok {
 		return
 	}
 	rel, err := wsConfinedRel(cp)
@@ -544,7 +544,8 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "cannot delete the workspace root directory")
 		return
 	}
-	if !s.wsGuard(w, r, cp, convNeedModerate) {
+	hits, ok := s.wsGuard(w, r, cp, wsOpDelete)
+	if !ok {
 		return
 	}
 	// entryPath is what RemoveAll removes: a symlink is removed as a link, a
@@ -583,6 +584,7 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
+	s.auditWsDelete(r, filepath.ToSlash(rel), hits, wsDeletesChatDirs(cp))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -593,7 +595,7 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if !s.wsGuard(w, r, cp, convNeedRead) {
+	if _, ok := s.wsGuard(w, r, cp, wsOpRead); !ok {
 		return
 	}
 	rel, err := wsConfinedRel(cp)
@@ -662,7 +664,7 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if !s.wsGuard(w, r, dir, convNeedModerate) {
+	if _, ok := s.wsGuard(w, r, dir, wsOpWrite); !ok {
 		return
 	}
 	dirRootRel, err := wsConfinedRel(dir)
@@ -711,7 +713,7 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "invalid path")
 			return
 		}
-		if !s.wsGuard(w, r, dest, convNeedModerate) {
+		if _, ok := s.wsGuard(w, r, dest, wsOpWrite); !ok {
 			return
 		}
 		rel, err := wsConfinedRel(dest)
