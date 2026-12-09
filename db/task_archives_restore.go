@@ -745,6 +745,9 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := clearMissingUsers(tx, rows, "approved_by_user_id"); err != nil {
+		return nil, err
+	}
 	warnings := []string{}
 	kept := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {

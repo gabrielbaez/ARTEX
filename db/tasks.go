@@ -321,13 +321,20 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID); err != nil {
+	// What was chosen at creation was decided by the person who created the task. A task an
+	// agent or a trigger spawns has its creator's name for ownership, but the rules and
+	// companies it starts with are copies made by the run: nobody added them.
+	var decidedBy *int64
+	if createdVia == TaskCreatedViaUser {
+		decidedBy = opts.CreatedByUserID
+	}
+	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID, decidedBy); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
+	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules, decidedBy); err != nil {
 		return nil, err
 	}
 	for _, c := range opts.Credentials {
@@ -343,7 +350,10 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	return t, tx.Commit()
 }
 
-func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64) error {
+// insertTaskCompanies links the companies chosen at task creation. approvedBy is the
+// person who created the task: when an operator chose the companies, they approved
+// them; a company approved through the calling task's standing consent has no approver.
+func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64, approvedBy *int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
@@ -392,15 +402,16 @@ WITH requested(company_id, position) AS (
     SELECT company_id, position
     FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
 ), inserted AS (
-    INSERT INTO task_scope(task_id, kind, company_id, source, reason, approved_by_operator)
+    INSERT INTO task_scope(task_id, kind, company_id, source, reason, approved_by_operator, approved_by_user_id)
     SELECT $1, 'company', companies.id, $3, 'associated with company at task creation',
-           $4::boolean OR requested.company_id = ANY($5::bigint[])
+           $4::boolean OR requested.company_id = ANY($5::bigint[]),
+           CASE WHEN $4::boolean THEN $6::bigint END
     FROM requested
     JOIN companies ON companies.id=requested.company_id
     ORDER BY requested.position
     RETURNING company_id
 )
-SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator, grantIDs).Scan(&inserted)
+SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator, grantIDs, approvedBy).Scan(&inserted)
 	if err != nil {
 		return err
 	}

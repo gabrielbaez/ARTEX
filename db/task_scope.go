@@ -93,10 +93,11 @@ ON CONFLICT DO NOTHING`
 		// approved_by_operator=true (and clear expanded). Agent/auto paths never
 		// enter this branch and always use ON CONFLICT DO NOTHING with false.
 		query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator, approved_by_user_id)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true,$9)
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
-DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
+DO UPDATE SET approved_by_user_id = CASE WHEN task_scope.approved_by_operator THEN task_scope.approved_by_user_id ELSE EXCLUDED.approved_by_user_id END,
+              approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 	}
 	var (
 		result sql.Result
@@ -104,9 +105,9 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 	)
 	if ts.ApprovedByOperator {
 		if s.tx != nil {
-			result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+			result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, s.actor)
 		} else {
-			result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+			result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, s.actor)
 		}
 	} else if s.tx != nil {
 		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Expanded, false)
@@ -179,7 +180,7 @@ func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) 
 		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx, actor: s.actor}
 	ts, err := scoped.addScopeInternal(taskID, kind, value, reason, "manual", true)
 	if err != nil {
 		return ts, err
