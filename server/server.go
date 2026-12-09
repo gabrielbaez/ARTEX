@@ -3782,7 +3782,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	ctx := r.Context()
-	ping := time.NewTicker(20 * time.Second)
+	ping := time.NewTicker(streamPingInterval)
 	defer ping.Stop()
 	for {
 		select {
@@ -3887,7 +3887,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	ctx := r.Context()
-	ping := time.NewTicker(20 * time.Second)
+	ping := time.NewTicker(streamPingInterval)
 	defer ping.Stop()
 	for {
 		select {

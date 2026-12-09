@@ -169,13 +169,16 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.browser.Subscribe()
 	defer unsub()
 	ctx := r.Context()
-	ping := time.NewTicker(20 * time.Second)
+	ping := time.NewTicker(streamPingInterval)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case ev := <-ch:
+			if !s.sessionOK(tok) {
+				return
+			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
