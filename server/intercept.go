@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -959,6 +960,11 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 	conversationGone := func() (bool, error) {
 		convID, parseErr := strconv.ParseInt(r.URL.Query().Get("conversation"), 10, 64)
 		if parseErr != nil || convID <= 0 {
+			return false, nil
+		}
+		// Whether a chat exists is for people who may know it: only an admin is told it is gone.
+		// Everyone else gets the answer of an approval that is not there, whatever the link names.
+		if p := s.decisionPrincipal(r); p == nil || !p.allows(perm.Admin) {
 			return false, nil
 		}
 		conv, getErr := pg.GetConversation(convID)

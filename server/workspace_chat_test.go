@@ -109,7 +109,7 @@ func TestWorkspaceChatFilesAreOwnerAndAdminOnly(t *testing.T) {
 }
 
 // The same holds for changing: write, mkdir, delete and upload under a chat's directory are the
-// owner's and an admin's; a stranger changes nothing.
+// owner's (and an admin's delete); a stranger changes nothing.
 func TestWorkspaceChatFilesChangeOnlyForOwnerAndAdmin(t *testing.T) {
 	f := wsChatFixture(t)
 	file := filepath.Join(f.s.m.dir, filepath.FromSlash(f.chatDir), "secret.txt")
@@ -143,12 +143,13 @@ func TestWorkspaceChatFilesChangeOnlyForOwnerAndAdmin(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(file), "up.txt")); err == nil {
 		t.Error("a stranger uploaded into the chat's directory")
 	}
-	// The owner and an admin may.
+	// The owner may change it. An admin may only delete there (see
+	// TestWorkspaceAdminCannotWriteInAnotherChatsFilesButMayDelete).
 	if code, b := f.do("POST", "/api/workspace/write", fmt.Sprintf(`{"path":%q,"content":"mine"}`, f.chatDir+"/note.txt"), f.aliceTok); code != 200 {
 		t.Errorf("owner writes: %d %s", code, b)
 	}
-	if code, b := f.do("POST", "/api/workspace/mkdir", fmt.Sprintf(`{"path":%q}`, f.chatDir+"/by-admin"), f.admin); code != 200 {
-		t.Errorf("admin makes a directory: %d %s", code, b)
+	if code, b := f.do("POST", "/api/workspace/mkdir", fmt.Sprintf(`{"path":%q}`, f.chatDir+"/mine"), f.aliceTok); code != 200 {
+		t.Errorf("owner makes a directory: %d %s", code, b)
 	}
 	if code, b := f.do("DELETE", wsQuery("delete", f.chatDir+"/note.txt"), "", f.aliceTok); code != 200 {
 		t.Errorf("owner deletes: %d %s", code, b)
