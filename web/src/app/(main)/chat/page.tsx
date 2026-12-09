@@ -1254,7 +1254,12 @@ export default function ChatPage() {
   }, [isAdmin, allScope, selectedId, selected, loadedScope]);
   const notFound =
     selectedId !== null && !selected && convsLoaded && loadedScope === scopeName && !(isAdmin && !allScope);
-  const toggleAllChats = () => updateQuery({ scope: allScope ? null : "all" });
+  // Leaving "All chats" also leaves a chat that is not the admin's own: it is not in their list, and keeping it
+  // selected would send the effect above straight back to "All chats".
+  const toggleAllChats = () =>
+    allScope && selected && !canWriteChat(selected, me)
+      ? updateQuery({ scope: null, c: "" })
+      : updateQuery({ scope: allScope ? null : "all" });
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const filteredConversations = React.useMemo(
     () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
