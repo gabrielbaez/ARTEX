@@ -10,10 +10,9 @@ import (
 
 // sharedHeaders apply to every response, API included.
 var sharedHeaders = map[string]string{
-	"X-Content-Type-Options":  "nosniff",
-	"Referrer-Policy":         "same-origin",
-	"X-Frame-Options":         "SAMEORIGIN",
-	"Content-Security-Policy": "frame-ancestors 'self'; img-src 'self' data: blob:",
+	"X-Content-Type-Options": "nosniff",
+	"Referrer-Policy":        "same-origin",
+	"X-Frame-Options":        "SAMEORIGIN",
 }
 
 // consoleOnlyHeaders must stay off the API: they are document headers.
@@ -34,6 +33,20 @@ func TestSharedHeadersEverywhere(t *testing.T) {
 			if got := sent.Get(name); got != want {
 				t.Errorf("%s: %s = %q, want %q", path, name, got, want)
 			}
+		}
+	}
+}
+
+// The API is JSON and never rendered or framed: its policy allows nothing. The
+// console's own policy is covered by TestConsoleCSPImgSrc and csp_test.go.
+func TestAPICSPAllowsNothing(t *testing.T) {
+	handler := (&Server{}).Handler()
+
+	for _, path := range []string{"/api/health", "/api/stats", "/api/nonexistent"} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		if got, want := res.Result().Header.Get("Content-Security-Policy"), "default-src 'none'; frame-ancestors 'none'"; got != want {
+			t.Errorf("%s: CSP = %q, want %q", path, got, want)
 		}
 	}
 }

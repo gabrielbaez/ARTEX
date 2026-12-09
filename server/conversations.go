@@ -47,33 +47,42 @@ func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any
 // conversation_activities and the browser POLLS ?since=cursor for live updates
 // (no per-conversation SSE broadcaster needed).
 
-type conversationListItem struct {
-	*db.Conversation
-	Running bool `json:"running"`
-}
-
+// pgListConversations lists the caller's own chats. ?scope=all lists everyone's, with the owner of
+// each, and is for admins (403 for anyone else).
 func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	cs, err := pg.ListConversations()
+	p, ok := s.requireCaller(w, r)
+	if !ok {
+		return
+	}
+	all, denied := convListScope(r, p)
+	if denied != nil {
+		writeErr(w, denied.status, denied.msg)
+		return
+	}
+	list := pg.ListConversationsOwnedBy
+	if all {
+		list = func(int64) ([]*db.Conversation, error) { return pg.ListConversations() }
+	}
+	cs, err := list(p.UserID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	items := make([]conversationListItem, 0, len(cs))
-	s.chatMu.Lock()
-	for _, c := range cs {
-		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
-	}
-	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	writeJSON(w, 200, map[string]any{"conversations": s.convItems(cs)})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
+		return
+	}
+	// The chat belongs to its creator: the session user, never a field of the request.
+	caller, ok := s.requireCaller(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -120,16 +129,16 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
+	c, err := pg.CreateConversationOwned(caller.userIDPtr(), req.AgentKey, title, req.LLMProfileID, req.TargetGate)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, c)
+	writeJSON(w, 200, s.convItem(c))
 }
 
 func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
-	pg, c, ok := s.convByID(w, r)
+	pg, c, ok := s.convByID(w, r, convNeedOwner)
 	if !ok {
 		return
 	}
@@ -152,31 +161,8 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// convByID resolves the {id} path value to a conversation (404 if absent).
-func (s *Server) convByID(w http.ResponseWriter, r *http.Request) (*db.DB, *db.Conversation, bool) {
-	pg := s.pg(w)
-	if pg == nil {
-		return nil, nil, false
-	}
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "bad conversation id")
-		return nil, nil, false
-	}
-	c, err := pg.GetConversation(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return nil, nil, false
-	}
-	if c == nil {
-		writeErr(w, 404, "conversation not found")
-		return nil, nil, false
-	}
-	return pg, c, true
-}
-
 func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
-	pg, c, ok := s.convByID(w, r)
+	pg, c, ok := s.convByID(w, r, convNeedOwner)
 	if !ok {
 		return
 	}
@@ -217,17 +203,17 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if updated == nil {
-		writeErr(w, 404, "conversation not found")
+		writeErr(w, 404, errConvNotFound)
 		return
 	}
 	if gateChanged {
 		s.auditTargetGate(r, *req.TargetGate, map[string]any{"conversation_id": c.ID})
 	}
-	writeJSON(w, 200, updated)
+	writeJSON(w, 200, s.convItem(updated))
 }
 
 func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
-	pg, c, ok := s.convByID(w, r)
+	pg, c, level, ok := s.convByIDLevel(w, r, convNeedModerate)
 	if !ok {
 		return
 	}
@@ -238,6 +224,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.removeConversationSpill(c.ID)
+	s.auditChat(r, auditEventChatDeleted, level, c, map[string]any{"title": c.Title})
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -269,11 +256,17 @@ func (s *Server) cancelConversation(id int64) {
 }
 
 // pgDeleteConversationsBatch deletes up to 100 selected conversations in one
-// database statement. Missing ids are reported per item so a stale list does not
-// hide what was actually removed.
+// database statement. Each id is judged like a single delete: the owner or an admin
+// may delete it. A chat the caller may not delete is reported as not found, like a
+// missing one, and is neither stopped nor deleted. Every item gets a result so a stale
+// list does not hide what was actually removed.
 func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
+		return
+	}
+	caller, ok := s.requireCaller(w, r)
+	if !ok {
 		return
 	}
 	var request struct {
@@ -299,11 +292,25 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ids must contain 1-%d entries", maxConversationDeleteBatch))
 		return
 	}
-	for _, id := range ids {
+	rows, err := pg.GetConversationsByIDs(ids)
+	if err != nil {
+		log.Printf("reading the chats of a batch delete: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		return
+	}
+	mine := make(map[int64]*db.Conversation, len(rows))
+	allowed := make([]int64, 0, len(rows))
+	for _, c := range rows {
+		if convNeedModerate.allows(convLevelOf(caller, c)) {
+			mine[c.ID] = c
+			allowed = append(allowed, c.ID)
+		}
+	}
+	for _, id := range allowed {
 		s.cancelConversation(id)
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
-	deleted, err := pg.DeleteConversations(ids)
+	deleted, err := pg.DeleteConversations(allowed)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -312,13 +319,16 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
 		s.removeConversationSpill(id)
+		if c := mine[id]; c != nil {
+			s.auditChat(r, auditEventChatDeleted, convLevelOf(caller, c), c, map[string]any{"title": c.Title})
+		}
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {
 		_, ok := deletedSet[id]
 		item := conversationDeleteItem{ID: id, OK: ok}
 		if !ok {
-			item.Error = "conversation not found"
+			item.Error = errConvNotFound
 		}
 		items = append(items, item)
 	}
@@ -331,7 +341,7 @@ func (s *Server) convBusyKey(id int64) string { return "conv-" + strconv.FormatI
 // still running (so the client knows to keep polling). Same item shape as the task
 // activity stream, so the frontend transcript renderer is reused verbatim.
 func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) {
-	pg, c, ok := s.convByID(w, r)
+	pg, c, ok := s.convByID(w, r, convNeedRead)
 	if !ok {
 		return
 	}
@@ -385,7 +395,7 @@ func convMessageLimit(raw string, maxN, def int) int {
 
 // pgConversationMsgDetail lazily returns one step's full detail blob.
 func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request) {
-	pg, c, ok := s.convByID(w, r)
+	pg, c, ok := s.convByID(w, r, convNeedRead)
 	if !ok {
 		return
 	}
@@ -406,7 +416,7 @@ func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request)
 // the run/stop button in the chat UI). It cancels only THIS session's agent run;
 // the P3 trigger queue is untouched, so the agent's next queued fire still starts.
 func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
-	_, c, ok := s.convByID(w, r)
+	_, c, level, ok := s.convByIDLevel(w, r, convNeedModerate)
 	if !ok {
 		return
 	}
@@ -419,6 +429,7 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cancel(agent.AbortChatStoppedByUser)
+	s.auditChat(r, auditEventChatStopped, level, c, nil)
 	writeJSON(w, 200, map[string]any{"status": "stopping"})
 }
 
@@ -426,7 +437,7 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 // background (steps stream to conversation_activities, polled by the client). One
 // in-flight turn per conversation.
 func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Request) {
-	pg, c, ok := s.convByID(w, r)
+	pg, c, ok := s.convByID(w, r, convNeedOwner)
 	if !ok || !s.requireAgentRun(w, r, pg, c.AgentKey) {
 		return
 	}
@@ -474,6 +485,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// so the transcript lazy-loads Detail to show the message untruncated).
 	ua := userActivityWithAttachments(c.AgentKey, msg, req.Attachments)
 	ua.Summary = firstLine(msg, 200)
+	ua.ActorUserID = s.decisionUserID(r) // the sender: the session user, never a field of the request
 	if ua.Detail == "" {
 		ua.Detail = msg
 	}
@@ -907,7 +919,14 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		}
 	}()
 	pg := s.m.pg
-	c, err := pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
+	// A trigger has no person behind it. On a single-user install the chat is still that user's, as
+	// it was before accounts; with two or more users it is unowned and for admins only.
+	owner, err := pg.SoleUserID()
+	if err != nil {
+		log.Printf("[trigger] who owns the conversation for %s: %v", item.agentKey, err)
+		owner = nil
+	}
+	c, err := pg.CreateConversationOwned(owner, item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
 	if err != nil {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return

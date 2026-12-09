@@ -26,7 +26,7 @@ func TestConversationListRunningState(t *testing.T) {
 	})
 	check := func(want map[int64]bool) {
 		t.Helper()
-		w := retestRequest(s.pgListConversations, http.MethodGet, 0, "")
+		w := retestRequestURL(s.pgListConversations, http.MethodGet, "/?scope=all", 0, "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body)
 		}

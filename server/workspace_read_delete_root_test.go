@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,6 +34,8 @@ func swapDirToSymlink(t *testing.T, dir, target string) func() {
 func wsDo(t *testing.T, method, target string, h http.HandlerFunc) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
+	// The caller is an admin: browsing the workspace root is theirs.
+	req = req.WithContext(context.WithValue(req.Context(), principalKey{}, retestAdmin))
 	rr := httptest.NewRecorder()
 	h(rr, req)
 	return rr

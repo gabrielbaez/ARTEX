@@ -2785,10 +2785,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       title,
       llm_profile_id: typeof b.llm_profile_id === "number" ? b.llm_profile_id : undefined,
       pinned: false,
+      owner: D.mockChatOwner,
       created_at: now,
       updated_at: now,
     };
     mockConversations.unshift(conversation);
+    return structuredClone(conversation);
+  }
+  if (seg[0] === "conversations" && seg[2] === "owner" && m === "PUT") {
+    const conversation = mockConversations.find((item) => item.id === Number(seg[1]));
+    const user = mockAdminUsers.find((item) => item.id === Number(b.user_id));
+    if (!conversation || !user) return {};
+    conversation.owner = { id: user.id, username: user.username, display_name: user.display_name };
     return structuredClone(conversation);
   }
   if (seg[0] === "conversations" && seg.length === 2 && m === "PATCH") {
