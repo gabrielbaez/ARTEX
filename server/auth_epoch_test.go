@@ -30,6 +30,11 @@ func TestPasswordVersionClaim(t *testing.T) {
 	if !verifyJWT(legacy, key, 0) {
 		t.Fatal("before any password change a token must be accepted")
 	}
+	// Version 0 is not "accept anything": a token a later version ended stays
+	// ended if the version row is lost.
+	if verifyJWT(previous, key, 0) || verifyJWT(current, key, 0) {
+		t.Fatal("at version 0 a token issued at a later password version must be rejected")
+	}
 	if verifyJWT(legacy, key, 2) || verifyJWT(previous, key, 2) {
 		t.Fatal("a token from an older password version must be rejected")
 	}

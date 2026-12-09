@@ -187,6 +187,13 @@ operators:
 A role change reaches an open session within two seconds, and at once for the user's
 next sign-in.
 
+**Running tasks.** The cap on simultaneously running tasks (Tasks settings, `task_concurrency_enabled`
+and `task_concurrency_limit`) is off on an install with one enabled user, as it always was.
+While an install has more than one enabled user and nobody has saved the switch, it is on
+with a limit of 3 (or the saved limit): more tasks wait in the queue and start in order as slots
+free up. Saving the switch, on or off, always wins. Tasks that were already running when
+the second user appeared keep running; only new admissions queue.
+
 While a provider is active the Telegram chat bot only reads: it does not
 decide approvals, control tasks or start chats, because it acts as the bot, not as a
 signed-in user. Its reply says so, and the server logs it once. Without single
@@ -277,6 +284,28 @@ only in local mode.
 
 Back up `keys/secret.key` and `keys/jwt.key` (`scripts/backup.sh --with-keys`, section 3):
 a restored database without `secret.key` cannot open the client secret.
+
+### Sign-in limits and sign-out
+
+- **Login attempts** (`POST /api/auth/login`, local mode) are limited twice, both in
+  memory: 10 attempts per minute per client IP, and 30 per minute per username (any
+  spelling of the name; a name that does not exist counts too, so the reply never says
+  whether an account exists). Past the limit the answer is 429 with `Retry-After`, the
+  wait starts at one minute, doubles with every attempt made while blocked and stops at
+  15 minutes. A successful login clears both counters. The username limit means someone
+  who keeps failing on purpose can keep that one account from signing in with a
+  password; a restart clears it, and break-glass recovery (`-identity-recover`) does not
+  depend on it. Behind a proxy set `ARTEX_TRUSTED_PROXIES` or every user shares the
+  proxy's IP.
+- **Signing out of ARTEX does not sign out of Okta (or any provider).** Logout revokes
+  the ARTEX session row only; ARTEX does not call the provider's `end_session_endpoint`
+  and does not keep the ID token that RP-initiated logout needs as `id_token_hint`. On
+  a shared workstation the next "Sign in with SSO" is silent while the provider's own
+  session lives, so the next person gets the previous user's account. The provider's
+  session length is set in Okta (Security, Global Session Policy; sign-in policy of the
+  app). Until ARTEX stores the ID token for RP-initiated logout, tell users to sign out
+  of Okta as well on shared machines, or shorten that policy. The idle limit
+  (`idle_ttl_seconds`) and `session_ttl_seconds` bound the ARTEX side only.
 
 ## Rotating `jwt.key` and `secret.key`
 

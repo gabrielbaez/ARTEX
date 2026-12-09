@@ -61,7 +61,7 @@ const (
 // unauthenticated request through on a database error, overwriting the admin password.
 const errDataSourceUnavailable = "Data source temporarily unavailable, please retry later"
 
-// pwdState values. The zero value is unread, which still accepts a valid token
+// pwdState values. The zero value is unread, which still accepts a token
 // at version 0. unreadable means a startup read failed and every token is rejected.
 const (
 	pwdUnread int32 = iota
@@ -261,12 +261,13 @@ func verifyJWT(tokenStr string, key []byte, version int64) bool {
 }
 
 // verifiedClaims returns the claims of tokenStr when it is a valid,
-// non-expired session token (parseSessionJWT). version 0 means no password
-// change is stored yet, and any valid token is accepted. A later version
-// requires the token's pwd claim to equal it.
+// non-expired session token (parseSessionJWT) whose pwd claim equals the
+// password version. Version 0 (no password change stored yet) accepts only
+// tokens issued at version 0, so a lost version row does not bring back the
+// tokens a later version ended.
 func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims, bool) {
 	claims, ok := parseSessionJWT(tokenStr, key)
-	if !ok || (version > 0 && claims.Pwd != version) {
+	if !ok || claims.Pwd != version {
 		return nil, false
 	}
 	return claims, true
@@ -1437,6 +1438,13 @@ func (s *Server) sessionVersion() (version int64, ok bool) {
 	return s.pwdVersion.Load(), true
 }
 
+// loginUserKey is the key of the per-username limiter: the name as the lookup
+// reads it (case-insensitive, trimmed), cut so a long name cannot cost memory.
+func loginUserKey(username string) string {
+	name := strings.ToLower(strings.TrimSpace(username))
+	return "user:" + name[:min(len(name), 128)]
+}
+
 // dummyBcryptHash (cost 10, as the hashes ARTEX writes) is what login compares
 // the password with when the user does not exist, is disabled or has no
 // password, so those attempts take as long as a wrong password and the reply
@@ -1472,6 +1480,15 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, "Invalid request format")
+		return
+	}
+	// The username is counted too (userLimit), whatever it names: the reply is
+	// the same for an account that does not exist.
+	userKey := loginUserKey(req.Username)
+	if wait := s.userLimit.allow(userKey); wait > 0 {
+		secs := setRetryAfter(w, wait)
+		s.auditLimited(r, db.AuditEvent{Event: auditEventLogin, Outcome: db.AuditFailure, Reason: auditReasonRateLimited})
+		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
 		return
 	}
 	store := s.sessionStore()
@@ -1520,5 +1537,6 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	// user) or 503 must not give the caller's IP a fresh budget for guessing
 	// another account's password.
 	s.loginLimit.reset(ip)
+	s.userLimit.reset(userKey)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }

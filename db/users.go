@@ -327,6 +327,12 @@ ORDER BY u.id FOR UPDATE OF u`, RoleAdmin)
 	return true, tx.Commit()
 }
 
+// CountEnabledUsers returns how many users are not disabled.
+func (d *DB) CountEnabledUsers() (n int, err error) {
+	err = d.QueryRow(`SELECT count(*) FROM users WHERE disabled_at IS NULL`).Scan(&n)
+	return n, err
+}
+
 // EnableUser clears disabled_at. ok is false when the user does not exist.
 // The sessions DisableUser revoked stay revoked: the user signs in again.
 func (d *DB) EnableUser(id int64) (ok bool, err error) {
