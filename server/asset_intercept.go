@@ -1,6 +1,8 @@
 package server
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -44,11 +46,12 @@ func (s *Server) assetInterceptCreateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	rule, err := pg.CreateAssetInterceptRule(req.Kind, req.Pattern, req.Note, req.Enabled)
+	rule, err := pg.CreateAssetInterceptRuleAs(s.decisionUserID(r), req.Kind, req.Pattern, req.Note, req.Enabled)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonAssetRule, map[string]any{"rule_id": rule.ID, "kind": rule.Kind})
 	writeJSON(w, 200, rule)
 }
 
@@ -71,12 +74,15 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	rule, err := pg.UpdateAssetInterceptRule(id, req.Kind, req.Pattern, req.Note, req.Enabled)
+	edit, err := pg.EditAssetInterceptRule(id, req.Kind, req.Pattern, req.Note, req.Enabled)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, rule)
+	if edit.Changed {
+		s.auditRuleChanged(r, auditReasonAssetRule, assetRuleChange(edit, 0))
+	}
+	writeJSON(w, 200, edit.After)
 }
 
 func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request) {
@@ -89,9 +95,13 @@ func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "bad rule id")
 		return
 	}
-	if err := pg.DeleteAssetInterceptRule(id); err != nil {
+	removed, err := pg.RemoveAssetInterceptRule(id)
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if removed != nil {
+		s.auditDecision(r, auditEventDecisionRuleRemoved, auditReasonAssetRule, map[string]any{"rule_id": id, "kind": removed.Kind})
 	}
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
@@ -113,9 +123,14 @@ func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := pg.ToggleAssetInterceptRule(id, req.Enabled); err != nil {
+	edit, err := pg.SetAssetInterceptRuleEnabled(id, req.Enabled)
+	// A rule that is not there is answered as before: nothing to switch, nothing to record.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if err == nil && edit.Changed {
+		s.auditRuleChanged(r, auditReasonAssetRule, assetRuleChange(edit, 0))
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }

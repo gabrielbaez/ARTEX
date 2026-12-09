@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,12 +151,13 @@ func (s *Server) interceptCreateRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	rule, err := pg.CreateInterceptRule(req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
+	rule, err := pg.CreateInterceptRuleAs(s.decisionUserID(r), req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
+	s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonToolRule, map[string]any{"rule_id": rule.ID, "action": rule.Action})
 	writeJSON(w, 200, rule)
 }
 
@@ -178,13 +180,16 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	rule, err := pg.UpdateInterceptRule(id, req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
+	edit, err := pg.EditInterceptRule(id, req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
-	writeJSON(w, 200, rule)
+	if edit.Changed {
+		s.auditRuleChanged(r, auditReasonToolRule, toolRuleChange(edit))
+	}
+	writeJSON(w, 200, edit.After)
 }
 
 func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
@@ -197,11 +202,15 @@ func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad rule id")
 		return
 	}
-	if err := pg.DeleteInterceptRule(id); err != nil {
+	removed, err := pg.RemoveInterceptRule(id)
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
+	if removed != nil {
+		s.auditDecision(r, auditEventDecisionRuleRemoved, auditReasonToolRule, map[string]any{"rule_id": id, "action": removed.Action})
+	}
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -222,11 +231,16 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := pg.ToggleInterceptRule(id, req.Enabled); err != nil {
+	edit, err := pg.SetInterceptRuleEnabled(id, req.Enabled)
+	// A rule that is not there is answered as before: nothing to switch, nothing to record.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
+	if err == nil && edit.Changed {
+		s.auditRuleChanged(r, auditReasonToolRule, toolRuleChange(edit))
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }
 
@@ -411,7 +425,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
-	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
+	if err := s.m.interceptor.DecideAs(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), s.decisionUserID(r)); err != nil {
 		if errors.Is(err, intercept.ErrAlreadyDecided) {
 			writeErr(w, 409, err.Error())
 			return
@@ -424,11 +438,20 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.auditInterceptDecision(r, id, decisionReason(req.Decision == "allowed"))
 	resp := map[string]any{"ok": true}
 	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
 		resp["sandbox_egress_note"] = sandboxGateApprovalNote
 	}
 	writeJSON(w, 200, resp)
+}
+
+// decisionReason is the reason code of a decision.intercept event.
+func decisionReason(allowed bool) string {
+	if allowed {
+		return auditReasonAllow
+	}
+	return auditReasonDeny
 }
 
 // maxBatchDecide bounds one batch decision request.
@@ -477,15 +500,16 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, id)
 		}
 	}
-	approver, addr := s.approver(r), clientIP(r, s.trustedProxies)
+	approver, addr, userID := s.approver(r), clientIP(r, s.trustedProxies), s.decisionUserID(r)
 	results := make([]batchDecideResult, 0, len(ids))
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
-		if err := s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr); err != nil {
+		if err := s.m.interceptor.DecideAs(id, req.Decision == "allowed", approver, addr, userID); err != nil {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++
+			s.auditInterceptDecision(r, id, decisionReason(req.Decision == "allowed"))
 		}
 		results = append(results, res)
 	}
@@ -542,18 +566,23 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if tokens, err := intercept.ParseArgvPattern(rule.Pattern); err == nil && slices.Equal(tokens, prefix) {
+			// The rule is already there: nothing was added, so nothing is recorded.
 			writeJSON(w, 200, map[string]any{"rule": rule, "created": false})
 			return
 		}
 	}
 	// Timeout fields take the rule form's defaults.
-	rule, err := pg.CreateInterceptRule("always-allow: "+strings.Join(prefix, " "), "tool_input", "argv", string(pattern),
+	rule, err := pg.CreateInterceptRuleAs(s.decisionUserID(r), "always-allow: "+strings.Join(prefix, " "), "tool_input", "argv", string(pattern),
 		"allow", "", alwaysAllowPriority, true, true, 60, "deny")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
+	// The request itself stays pending (the rule applies to later calls, and the person still
+	// allows or denies this one), so this is not a decision on it: only the rule that was
+	// inserted is recorded, with the request it was made from.
+	s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonAlwaysAllow, map[string]any{"rule_id": rule.ID, "action": rule.Action, "pending_id": id})
 	writeJSON(w, 200, map[string]any{"rule": rule, "created": true})
 }
 
@@ -623,7 +652,7 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 		writeErr(w, 400, "bad pin id")
 		return
 	}
-	pin, err := pg.RevokeTargetPin(scope, pid)
+	pin, revoked, err := pg.RevokeActiveTargetPin(scope, pid, s.decisionUserID(r))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -631,6 +660,15 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 	if pin == nil {
 		writeErr(w, 404, "pin not found")
 		return
+	}
+	if revoked {
+		reason, detail := auditReasonTaskScope, map[string]any{"pin_id": pin.ID, "target": db.TargetKey(pin.Host, pin.Port)}
+		if scope.TaskID > 0 {
+			detail["task_id"] = scope.TaskID
+		} else {
+			reason, detail["conversation_id"] = auditReasonConversation, scope.ConversationID
+		}
+		s.auditDecision(r, auditEventDecisionPinRevoked, reason, detail)
 	}
 	writeJSON(w, 200, pin)
 }
@@ -663,7 +701,7 @@ func (s *Server) targetGateSetExemptions(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err.Error())
 		return
 	}
-	list, digest, err := s.m.interceptor.SetExemptions(req.Exemptions, s.approver(r))
+	list, digest, err := s.m.interceptor.SetExemptionsAs(req.Exemptions, s.approver(r), s.decisionUserID(r))
 	if err != nil {
 		if errors.Is(err, intercept.ErrInvalidExemption) {
 			writeErr(w, 400, err.Error())
@@ -672,6 +710,7 @@ func (s *Server) targetGateSetExemptions(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionTargetGate, auditReasonExemptions, map[string]any{"count": len(list)})
 	writeJSON(w, 200, map[string]any{"exemptions": list, "digest": digest})
 }
 
