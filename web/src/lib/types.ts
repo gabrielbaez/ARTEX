@@ -41,6 +41,22 @@ export interface Task {
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  // Attribution (server/task_attribution.go). created_by is null for a task made by an agent or a
+  // trigger, for one from before attribution, and once its creator's account is gone; created_via
+  // says which. last_started_by is null while nobody started it.
+  created_by?: UserRef | null;
+  created_via?: TaskCreatedVia;
+  last_started_by?: UserRef | null;
+  last_started_at?: string | null; // RFC3339
+}
+
+export type TaskCreatedVia = "user" | "agent" | "trigger" | "legacy";
+
+// UserRef names a person in an attribution field; the name is the user's current one.
+export interface UserRef {
+  id: number;
+  username: string;
+  display_name: string;
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -156,6 +172,7 @@ export interface ArchiveBatchItem {
   ok: boolean;
   queued: boolean;
   error?: string;
+  forbidden?: boolean; // skipped: only the task's creator or an admin may delete it
 }
 
 // ---- Asset graph (global, shared across tasks) ----
@@ -660,7 +677,10 @@ export type ActivityKind =
   | "native_http_response_id" // archived native HTTP observation
   | "llm_switch" // automatic/manual task-level LLM switch
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
-  | "intercept_request"; // user-approval request from the intercept layer
+  | "intercept_request" // user-approval request from the intercept layer
+  | "task_action"; // a person's action on the task (pause, start, scope edit, ...), written with its actor
+
+export type ActivityActorKind = "human" | "automated" | "legacy";
 
 // ChatAttachment is an uploaded file: path is relative to the session/task working directory (the agent's CWD).
 export interface ChatAttachment {
@@ -683,7 +703,13 @@ export interface Activity {
   detail?: string;
   metadata?: {
     llm_transition?: LLMTransition;
+    action?: string; // kind "task_action": what the person did (pause, resume, scope_add, ...)
   };
+  // Who did it: actor_kind human | automated | legacy (absent on rows that have none). actor is the
+  // person's current name, null once the user is deleted; actor_name is the name the row was written with.
+  actor?: UserRef | null;
+  actor_name?: string;
+  actor_kind?: ActivityActorKind;
   source_task_id?: string;
   inherited?: boolean;
   main_seg?: number; // main-agent conversation segment (present only on worker="mainagent" rows)

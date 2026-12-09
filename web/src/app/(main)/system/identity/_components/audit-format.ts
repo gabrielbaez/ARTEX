@@ -1,7 +1,7 @@
 import { t } from "@/i18n";
 
 // Labels of the audit log. The server writes a fixed set of event names and reason codes (server/audit.go,
-// server/admin_identity.go, server/oidc.go, db/identity_*.go); a name this page does not know is shown as the server
+// server/admin_identity.go, server/oidc.go, server/decision_audit.go, db/identity_*.go); a name this page does not know is shown as the server
 // wrote it, so a new event is never hidden. A test fails when one of the names below has no label.
 
 /** Every event name the server writes, in the order the filter lists them. */
@@ -18,6 +18,15 @@ export const AUDIT_EVENTS = [
   "identity.test_login",
   "identity.activated",
   "identity.recovered",
+  "decision.intercept",
+  "decision.scope_approved",
+  "decision.scope_revoked",
+  "decision.pin_revoked",
+  "decision.rule_added",
+  "decision.rule_removed",
+  "decision.rule_changed",
+  "decision.target_gate",
+  "task.deleted",
 ] as const;
 
 /** An event's name as people say it. */
@@ -47,6 +56,24 @@ export function eventLabel(event: string): string {
       return t("Single sign-on activated");
     case "identity.recovered":
       return t("Recovered from the host");
+    case "decision.intercept":
+      return t("Approval decided");
+    case "decision.scope_approved":
+      return t("Scope approved");
+    case "decision.scope_revoked":
+      return t("Scope removed");
+    case "decision.pin_revoked":
+      return t("Approved target revoked");
+    case "decision.rule_added":
+      return t("Rule added");
+    case "decision.rule_removed":
+      return t("Rule removed");
+    case "decision.rule_changed":
+      return t("Rule changed");
+    case "decision.target_gate":
+      return t("Target gate changed");
+    case "task.deleted":
+      return t("Task deleted");
   }
   return event;
 }
@@ -79,6 +106,25 @@ export const AUDIT_REASONS = [
   "issuer_mismatch",
   "unreachable",
   "discovery_failed",
+  // Decisions on approvals (decision.intercept)
+  "allow",
+  "deny",
+  "always_allow",
+  // Rules (decision.rule_added, decision.rule_removed, decision.rule_changed)
+  "tool_rule",
+  "asset_rule",
+  "task_rule",
+  // What a scope change or a revoked approval applied to
+  "task",
+  "company",
+  "conversation",
+  // The target gate and the exemption list (decision.target_gate)
+  "on",
+  "off",
+  "exemptions",
+  // Deleting a task (task.deleted)
+  "deleted",
+  "archive_delete_queued",
 ] as const;
 
 /**
@@ -133,6 +179,34 @@ export function reasonLabel(event: string, reason: string): string {
       return t("The provider could not be reached");
     case "discovery_failed":
       return t("Discovery failed");
+    case "allow":
+      return t("Allowed");
+    case "deny":
+      return t("Denied");
+    case "always_allow":
+      return t("Always allowed");
+    case "tool_rule":
+      return t("Tool rule");
+    case "asset_rule":
+      return t("Asset rule");
+    case "task_rule":
+      return t("Task rule");
+    case "task":
+      return t("Task");
+    case "company":
+      return t("Company");
+    case "conversation":
+      return t("Conversation");
+    case "on":
+      return t("Switched on");
+    case "off":
+      return t("Switched off");
+    case "exemptions":
+      return t("Exemption list replaced");
+    case "deleted":
+      return t("Deleted");
+    case "archive_delete_queued":
+      return t("Permanent deletion of the archive queued");
   }
   return reason;
 }

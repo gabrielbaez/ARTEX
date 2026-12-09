@@ -2,6 +2,7 @@ import { AUDIT_EVENTS, AUDIT_REASONS, detailRows, eventLabel, reasonLabel } from
 import { utcTime } from "../_components/time-format.ts";
 import { ALL_EVENTS, auditReducer, initAuditState } from "./audit.reducer.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 // The events the server writes (server/audit.go, server/admin_identity.go, db/identity_admin.go,
@@ -20,6 +21,16 @@ const SERVER_EVENTS = [
   "identity.test_login",
   "identity.activated",
   "identity.recovered",
+  // server/decision_audit.go: decisions on egress and the deletion of a task.
+  "decision.intercept",
+  "decision.scope_approved",
+  "decision.scope_revoked",
+  "decision.pin_revoked",
+  "decision.rule_added",
+  "decision.rule_removed",
+  "decision.rule_changed",
+  "decision.target_gate",
+  "task.deleted",
 ];
 
 // The reason codes the server writes: password sign-in (server/audit.go), single sign-on (server/oidc.go, the test
@@ -46,6 +57,21 @@ const SERVER_REASONS = [
   "issuer_mismatch",
   "unreachable",
   "discovery_failed",
+  // server/decision_audit.go
+  "allow",
+  "deny",
+  "always_allow",
+  "tool_rule",
+  "asset_rule",
+  "task_rule",
+  "task",
+  "company",
+  "conversation",
+  "on",
+  "off",
+  "exemptions",
+  "deleted",
+  "archive_delete_queued",
 ];
 
 const event = (id, extra = {}) => ({
@@ -63,6 +89,25 @@ const event = (id, extra = {}) => ({
   ...extra,
 });
 const page = (ids, next) => ({ events: ids.map((id) => event(id)), next_before: next });
+
+// The decision events are read from the Go source, so a code the server adds without a label here fails this test
+// instead of showing as a raw code on the page.
+test("every decision event and reason in server/decision_audit.go has a label", () => {
+  const source = readFileSync(new URL("../../../../../../../server/decision_audit.go", import.meta.url), "utf8");
+  const values = (prefix) =>
+    [...source.matchAll(new RegExp(`^\\s*${prefix}\\w+\\s*=\\s*"([^"]+)"`, "gm"))].map((m) => m[1]);
+  const events = values("auditEvent");
+  const reasons = values("auditReason");
+  assert.ok(events.length >= 8 && reasons.length >= 14, `found ${events.length} events and ${reasons.length} reasons`);
+  for (const e of events) {
+    assert.ok(AUDIT_EVENTS.includes(e), `${e} is not in the event filter`);
+    assert.notEqual(eventLabel(e), e, `${e} has no label`);
+  }
+  for (const r of reasons) {
+    assert.ok(AUDIT_REASONS.includes(r), `${r} is not a known reason`);
+    assert.notEqual(reasonLabel(events[0], r), r, `${r} has no label`);
+  }
+});
 
 test("every event the server writes is in the filter and has a label of its own", () => {
   assert.deepEqual([...AUDIT_EVENTS], SERVER_EVENTS);

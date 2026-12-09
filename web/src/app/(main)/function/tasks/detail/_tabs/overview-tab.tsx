@@ -20,6 +20,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { AttributionLabel } from "@/components/attribution-label";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,7 @@ import { api, type TaskEgressView } from "@/lib/api";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
+import { createdByLabel, startedByLabel } from "@/lib/task-attribution";
 import {
   egressEntryKey,
   egressRecentLimit,
@@ -935,6 +937,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </div>
             <Progress value={goalsPct} className="mt-2" />
           </div>
+          {task && (
+            <>
+              <div>
+                <div className="text-xs text-muted-foreground">{t("Created by")}</div>
+                <div className="mt-1 text-sm">
+                  <AttributionLabel value={createdByLabel(task)} />
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-muted-foreground">{t("Started by")}</div>
+                <div className="mt-1 text-sm">
+                  <AttributionLabel value={startedByLabel(task)} />
+                </div>
+                {task.last_started_at && (
+                  <div className="mt-0.5 inline-flex items-center gap-1 text-muted-foreground text-xs">
+                    <ClockIcon className="size-3" />
+                    {t("Last started {time}", { time: new Date(task.last_started_at).toLocaleString(intlLocale) })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
           {task?.completed_unix && task.completed_unix > 0 ? (
             <div>
               <div className="text-xs text-muted-foreground">{t("Completed at")}</div>
