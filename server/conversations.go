@@ -47,33 +47,33 @@ func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any
 // conversation_activities and the browser POLLS ?since=cursor for live updates
 // (no per-conversation SSE broadcaster needed).
 
-type conversationListItem struct {
-	*db.Conversation
-	Running bool `json:"running"`
-}
-
+// pgListConversations lists the caller's own chats. ?scope=all lists everyone's, with the owner of
+// each, and is for admins (403 for anyone else).
 func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	cs, err := pg.ListConversations()
-	if err != nil {
-		writeErr(w, 500, err.Error())
+	p, ok := s.requireCaller(w, r)
+	if !ok {
 		return
 	}
-	items := make([]conversationListItem, 0, len(cs))
-	s.chatMu.Lock()
-	for _, c := range cs {
-		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
+	cs, denied := s.listConversationsFor(pg, r, p)
+	if denied != nil {
+		writeErr(w, denied.status, denied.msg)
+		return
 	}
-	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	writeJSON(w, 200, map[string]any{"conversations": s.convItems(cs)})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
+		return
+	}
+	// The chat belongs to its creator: the session user, never a field of the request.
+	caller, ok := s.requireCaller(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -120,12 +120,12 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
+	c, err := pg.CreateConversationOwned(caller.userIDPtr(), req.AgentKey, title, req.LLMProfileID, req.TargetGate)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, c)
+	writeJSON(w, 200, s.convItem(c))
 }
 
 func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +223,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 	if gateChanged {
 		s.auditTargetGate(r, *req.TargetGate, map[string]any{"conversation_id": c.ID})
 	}
-	writeJSON(w, 200, updated)
+	writeJSON(w, 200, s.convItem(updated))
 }
 
 func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
@@ -474,6 +474,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// so the transcript lazy-loads Detail to show the message untruncated).
 	ua := userActivityWithAttachments(c.AgentKey, msg, req.Attachments)
 	ua.Summary = firstLine(msg, 200)
+	ua.ActorUserID = s.decisionUserID(r) // the sender: the session user, never a field of the request
 	if ua.Detail == "" {
 		ua.Detail = msg
 	}

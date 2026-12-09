@@ -61,6 +61,9 @@ type Conversation struct {
 	// TargetGate is the per-conversation opt-in of the approval gate for asset
 	// targets (a chat has no task). false (default) = no gate.
 	TargetGate bool `json:"target_gate"`
+	// CreatedByUserID is the owner of the chat (migration 9008); nil = unowned. The API
+	// reports it as "owner" with the user's names, so the bare id is not in the JSON.
+	CreatedByUserID *int64 `json:"-"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -70,12 +73,12 @@ type ConversationPatch struct {
 	TargetGate *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate, created_by_user_id`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate, &c.CreatedByUserID)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -92,6 +95,12 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 // CreateConversationGated is CreateConversation with the target-gate opt-in set
 // at creation.
 func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64, targetGate bool) (*Conversation, error) {
+	return d.CreateConversationOwned(nil, agentKey, title, llmProfileID, targetGate)
+}
+
+// CreateConversationOwned is CreateConversationGated for a chat that belongs to createdBy.
+// nil creates an unowned chat (one an agent trigger starts): only admins see it.
+func (d *DB) CreateConversationOwned(createdBy *int64, agentKey, title string, llmProfileID *int64, targetGate bool) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -102,8 +111,8 @@ func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate) VALUES ($1, $2, NULL, $3)
-RETURNING `+convCols, agentKey, title, targetGate))
+INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate, created_by_user_id) VALUES ($1, $2, NULL, $3, $4)
+RETURNING `+convCols, agentKey, title, targetGate, createdBy))
 	if err != nil {
 		return nil, err
 	}
@@ -148,10 +157,19 @@ func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 	return tx.Commit()
 }
 
+const convOrder = ` ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC`
+
 // ListConversations returns all threads, most-recently-updated first.
 func (d *DB) ListConversations() ([]*Conversation, error) {
-	rows, err := d.Query(`SELECT ` + convCols + ` FROM conversations
-ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC`)
+	return collectConversations(d.Query(`SELECT ` + convCols + ` FROM conversations` + convOrder))
+}
+
+// ListConversationsOwnedBy returns the threads userID owns, most-recently-updated first.
+func (d *DB) ListConversationsOwnedBy(userID int64) ([]*Conversation, error) {
+	return collectConversations(d.Query(`SELECT `+convCols+` FROM conversations WHERE created_by_user_id=$1`+convOrder, userID))
+}
+
+func collectConversations(rows *sql.Rows, err error) ([]*Conversation, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -310,14 +328,16 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 
 // AppendConvActivity records one step of a conversation (human message or an agent
 // execution step) and returns its id. Mirrors ExplorationStore.AppendActivity but
-// keyed by conversation_id. Reuses the Activity struct (NodeID is ignored here).
+// keyed by conversation_id. Reuses the Activity struct (NodeID is ignored here); a human
+// message names its sender in ActorUserID, stored as sender_user_id (a user who no longer
+// exists is stored as none).
 func (d *DB) AppendConvActivity(convID int64, a Activity) (int64, error) {
 	var id int64
 	err := d.QueryRow(`
-INSERT INTO conversation_activities(conversation_id, worker, kind, tool, tool_use_id, is_error, summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-VALUES ($1,NULLIF($2,''),NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),$9,$10,$11,$12)
+INSERT INTO conversation_activities(conversation_id, worker, kind, tool, tool_use_id, is_error, summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, sender_user_id)
+VALUES ($1,NULLIF($2,''),NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),$9,$10,$11,$12,(SELECT id FROM users WHERE id=$13))
 RETURNING id`, convID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError,
-		utf8Clean(a.Summary), utf8Clean(a.Detail), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens).Scan(&id)
+		utf8Clean(a.Summary), utf8Clean(a.Detail), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.ActorUserID).Scan(&id)
 	return id, err
 }
 
