@@ -11,14 +11,14 @@ import type { Conversation, UserRef } from "@/lib/types";
 /** What the signed-in user is to a chat: its owner, or an admin reading someone else's, or neither. */
 export type ChatRole = "owner" | "admin-read" | "none";
 
-export function chatRole(chat: Pick<Conversation, "owner">, me: Pick<CurrentUser, "id" | "roles"> | null): ChatRole {
+export function chatRole(chat: Pick<Conversation, "owner">, me: CurrentUser | null): ChatRole {
   if (!me) return "none";
   if (chat.owner && chat.owner.id === me.id) return "owner";
-  return hasRole(me as CurrentUser, "admin") ? "admin-read" : "none";
+  return hasRole(me, "admin") ? "admin-read" : "none";
 }
 
 /** Whether the user speaks in the chat and changes it: send, upload, rename, pin, profile. Only its owner. */
-export function canWriteChat(chat: Pick<Conversation, "owner">, me: Pick<CurrentUser, "id" | "roles"> | null): boolean {
+export function canWriteChat(chat: Pick<Conversation, "owner">, me: CurrentUser | null): boolean {
   return chatRole(chat, me) === "owner";
 }
 

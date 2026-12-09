@@ -35,6 +35,7 @@ const SERVER_EVENTS = [
   "chat.viewed",
   "chat.stopped",
   "chat.deleted",
+  "chat.files_deleted",
   "chat.owner_assigned",
 ];
 
@@ -78,8 +79,8 @@ const SERVER_REASONS = [
   "deleted",
   "archive_delete_queued",
   // server/conversation_access.go
-  "owner",
-  "admin",
+  "chat_owner",
+  "chat_admin",
 ];
 
 const event = (id, extra = {}) => ({
@@ -100,8 +101,8 @@ const page = (ids, next) => ({ events: ids.map((id) => event(id)), next_before: 
 
 // The decision events are read from the Go source, so a code the server adds without a label here fails this test
 // instead of showing as a raw code on the page.
-test("every decision and chat event and reason in server/decision_audit.go and server/conversation_access.go has a label", () => {
-  const source = ["decision_audit.go", "conversation_access.go"]
+test("every decision and chat event and reason in server/decision_audit.go, conversation_access.go and workspace_chat.go has a label", () => {
+  const source = ["decision_audit.go", "conversation_access.go", "workspace_chat.go"]
     .map((f) => readFileSync(new URL(`../../../../../../../server/${f}`, import.meta.url), "utf8"))
     .join("\n");
   const values = (prefix) =>

@@ -3114,5 +3114,6 @@
   "By an admin": "Bởi quản trị viên",
   "Unowned": "Không có chủ sở hữu",
   "Viewing {owner}'s chat (read-only)": "Đang xem cuộc trò chuyện của {owner} (chỉ đọc)",
-  "Viewing an unowned chat (read-only)": "Đang xem một cuộc trò chuyện không có chủ sở hữu (chỉ đọc)"
+  "Viewing an unowned chat (read-only)": "Đang xem một cuộc trò chuyện không có chủ sở hữu (chỉ đọc)",
+  "Chat files deleted": "Đã xóa tệp của cuộc trò chuyện"
 }

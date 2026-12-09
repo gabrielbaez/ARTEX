@@ -3114,5 +3114,6 @@
   "By an admin": "Bir yönetici tarafından",
   "Unowned": "Sahipsiz",
   "Viewing {owner}'s chat (read-only)": "{owner} kullanıcısının sohbeti görüntüleniyor (salt okunur)",
-  "Viewing an unowned chat (read-only)": "Sahipsiz bir sohbet görüntüleniyor (salt okunur)"
+  "Viewing an unowned chat (read-only)": "Sahipsiz bir sohbet görüntüleniyor (salt okunur)",
+  "Chat files deleted": "Sohbet dosyaları silindi"
 }

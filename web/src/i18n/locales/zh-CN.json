@@ -3114,5 +3114,6 @@
   "By an admin": "由管理员操作",
   "Unowned": "无所有者",
   "Viewing {owner}'s chat (read-only)": "正在查看 {owner} 的对话（只读）",
-  "Viewing an unowned chat (read-only)": "正在查看无所有者的对话（只读）"
+  "Viewing an unowned chat (read-only)": "正在查看无所有者的对话（只读）",
+  "Chat files deleted": "已删除对话文件"
 }

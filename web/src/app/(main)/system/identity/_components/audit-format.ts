@@ -30,6 +30,7 @@ export const AUDIT_EVENTS = [
   "chat.viewed",
   "chat.stopped",
   "chat.deleted",
+  "chat.files_deleted",
   "chat.owner_assigned",
 ] as const;
 
@@ -84,6 +85,8 @@ export function eventLabel(event: string): string {
       return t("Chat run stopped");
     case "chat.deleted":
       return t("Chat deleted");
+    case "chat.files_deleted":
+      return t("Chat files deleted");
     case "chat.owner_assigned":
       return t("Chat owner assigned");
   }
@@ -137,9 +140,9 @@ export const AUDIT_REASONS = [
   // Deleting a task (task.deleted)
   "deleted",
   "archive_delete_queued",
-  // Who stopped or deleted a chat (chat.stopped, chat.deleted)
-  "owner",
-  "admin",
+  // Who stopped or deleted a chat (chat.stopped, chat.deleted, chat.files_deleted)
+  "chat_owner",
+  "chat_admin",
 ] as const;
 
 /**
@@ -222,9 +225,9 @@ export function reasonLabel(event: string, reason: string): string {
       return t("Deleted");
     case "archive_delete_queued":
       return t("Permanent deletion of the archive queued");
-    case "owner":
+    case "chat_owner":
       return t("By the chat's owner");
-    case "admin":
+    case "chat_admin":
       return t("By an admin");
   }
   return reason;

@@ -3114,5 +3114,6 @@
   "By an admin": "Par un administrateur",
   "Unowned": "Sans propriétaire",
   "Viewing {owner}'s chat (read-only)": "Vous consultez la conversation de {owner} (lecture seule)",
-  "Viewing an unowned chat (read-only)": "Vous consultez une conversation sans propriétaire (lecture seule)"
+  "Viewing an unowned chat (read-only)": "Vous consultez une conversation sans propriétaire (lecture seule)",
+  "Chat files deleted": "Fichiers de conversation supprimés"
 }
