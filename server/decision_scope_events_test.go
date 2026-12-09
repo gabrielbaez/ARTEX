@@ -105,7 +105,7 @@ func TestTargetGateEvents(t *testing.T) {
 		t.Fatalf("task gate events = %+v, want off then on", got)
 	}
 
-	conv, err := e.s.m.pg.CreateConversationGated("auto", "gate events", nil, true)
+	conv, err := e.s.m.pg.CreateConversationOwned(&e.approver.ID, "auto", "gate events", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -176,7 +176,16 @@ func createDatabaseSQL(name string) string {
 // Open connects, applies the schema (idempotent) and the embedded versioned
 // migrations, and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
-	return openWithMigrations(dsn, migrationsFS())
+	d, err := openWithMigrations(dsn, migrationsFS())
+	if err != nil {
+		return nil, err
+	}
+	// Not part of the migrations: it runs at every start (see AdoptOrphanChats).
+	if _, err := d.AdoptOrphanChats(); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("assign unowned chats to the only user: %w", err)
+	}
+	return d, nil
 }
 
 // openWithMigrations is Open with the migration set as a parameter, so tests

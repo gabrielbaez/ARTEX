@@ -1355,7 +1355,13 @@ export const api = {
   deleteAgent: (key: string) => del<{ deleted: string }>(`/agents/${key}`),
 
   // ---- conversations (chat page) ----
-  conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
+  // scope "all" is an admin's view of everyone's chats; without it the list is the caller's own.
+  conversations: (scope?: "all") =>
+    get<{ conversations: Conversation[] }>(`/conversations${scope === "all" ? "?scope=all" : ""}`).then((r) =>
+      arr(r.conversations),
+    ),
+  assignConversationOwner: (id: number, userId: number) =>
+    put<Conversation>(`/conversations/${id}/owner`, { user_id: userId }),
   createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
     post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>

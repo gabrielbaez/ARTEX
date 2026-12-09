@@ -876,8 +876,9 @@ that is not a trusted proxy; from any other peer the header is ignored. Trust on
 a trusted peer can claim any client address.
 
 **Security headers**: every response carries `X-Content-Type-Options: nosniff`, a same-origin
-referrer policy and a `frame-ancestors 'self'` CSP; console documents additionally get a
-`Permissions-Policy` and COOP/CORP. `Strict-Transport-Security` is sent only when the request is
+referrer policy and a CSP (`default-src 'none'` on `/api/*`; on the embedded console a `script-src` of
+`'self'` plus a hash per inline script, no `'unsafe-inline'`, see SECURITY.md); console documents
+additionally get a `Permissions-Policy` and COOP/CORP. `Strict-Transport-Security` is sent only when the request is
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
