@@ -41,6 +41,9 @@ The server enforces every rule below. The console hides or disables controls to 
 | Chats: open someone else's chat (also by link) | 👁 read-only, written to the audit log (`chat.viewed`) | ❌ (404, as if it did not exist) | ❌ (404) |
 | Chats: stop a run, delete, revoke a target pin in someone else's chat | ✅ (audited) | ❌ (404) | ❌ (404) |
 | Chats: send, rename, pin or change the profile or target gate of someone else's chat | ❌ (403) | ❌ (404) | ❌ (404) |
+| Chats: upload files to a chat, ask its side questions, cancel them | your own chat only (an admin reads another's side-question history, audited, and may not add) | ❌ (404) | ❌ (404) |
+| Chats: the message, steps and tool output an approval request recorded from a chat | the owner (an admin reads them by opening the chat) | ❌ (the request keeps tool, input, host, rule and reason, so it can still be decided) | ❌ |
+| Chats: a finding retest opens a chat, owned by whoever started it (the finding shows the verdict; the chat stays private) | ✅ own, 👁 others' (audited) | ❌ (404) | ❌ (404) |
 | Chats nobody owns (made before private chats, started by an agent trigger, or whose owner was deleted): see, stop, delete, **assign an owner** (`PUT /api/conversations/{id}/owner`) | ✅ | ❌ | ❌ |
 | Chats: the list shows only the chats you created; **All chats** (`?scope=all`, with each chat's owner, and chats nobody owns) | ✅ | ❌ | ❌ |
 | Chats, task chat or finding retests with an agent bound to a platform tool (by default the **Auto** agent, which can create MCP servers, tools and skills) | ✅ | ❌ unless also Admin | ❌ |

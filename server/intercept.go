@@ -321,6 +321,9 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
+		if !s.scrubApprovalRows(w, r, pg, items) {
+			return
+		}
 		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 		return
 	}
@@ -332,6 +335,9 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	}
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
+	}
+	if !s.scrubApprovalRows(w, r, pg, items) {
+		return
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
@@ -356,6 +362,9 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
+		if !s.scrubApprovalRows(w, r, pg, items) {
+			return
+		}
 		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 		return
 	}
@@ -367,6 +376,9 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
+	}
+	if !s.scrubApprovalRows(w, r, pg, items) {
+		return
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
@@ -897,6 +909,9 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
+	if !s.scrubApprovalDetail(w, r, pg, detail) {
+		return
+	}
 	// The "always allow" button label: the prefix the endpoint would allow,
 	// derived here so the UI never parses the command.
 	out := struct {
@@ -921,6 +936,22 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 	if !ok || id <= 0 {
 		writeErr(w, 400, "bad approval id")
 		return
+	}
+	// The steps of a chat are the chat's: a request made in one is shown to the people who may
+	// open the chat (its owner, and an admin, who is then audited), and to anyone else the
+	// approval answers as one that is not there.
+	if p, err := pg.GetInterceptPending(id); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else if p != nil && p.ConversationID != nil {
+		if _, _, denied := s.convAccessCore(r, pg, *p.ConversationID, convNeedRead); denied != nil {
+			if denied.status == 404 {
+				writeErr(w, 404, "The approval record has been deleted or does not exist")
+			} else {
+				writeErr(w, denied.status, denied.msg)
+			}
+			return
+		}
 	}
 	// A stale source link carries its conversation ID. Deleting a conversation
 	// keeps its approval rows (with no conversation), so the row alone can no

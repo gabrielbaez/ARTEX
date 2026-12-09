@@ -88,6 +88,13 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
+	return d.CreateFindingRetestBy(ctx, findingID, notes, nil)
+}
+
+// CreateFindingRetestBy is CreateFindingRetest for a retest that startedBy asked for: the
+// conversation it creates is theirs (chats are private to their owner), and so is its first
+// message. nil, or a user who no longer exists, makes an unowned chat that only admins see.
+func (d *DB) CreateFindingRetestBy(ctx context.Context, findingID int64, notes string, startedBy *int64) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
@@ -116,9 +123,10 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	}
 	// The retest conversation takes the target-gate opt-in of the finding's task.
 	// Pins are never copied: a pin belongs to the scope it was approved in.
-	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,target_gate) VALUES ($1,$2,
-	COALESCE((SELECT t.target_gate FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$3), false)) RETURNING `+convCols,
-		FindingRetestAgentKey, fmt.Sprintf("Retest #%d · %s", findingID, title), findingID))
+	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,target_gate,created_by_user_id) VALUES ($1,$2,
+	COALESCE((SELECT t.target_gate FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$3), false),
+	(SELECT id FROM users WHERE id=$4)) RETURNING `+convCols,
+		FindingRetestAgentKey, fmt.Sprintf("Retest #%d · %s", findingID, title), findingID, startedBy))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -128,8 +136,8 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 		return nil, nil, false, err
 	}
 	msg := r.InitialMessage()
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES ($1,$2,'user',$3,$4)`,
-		c.ID, FindingRetestAgentKey, fmt.Sprintf("Please retest vulnerability #%d", findingID), msg)
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail,sender_user_id) VALUES ($1,$2,'user',$3,$4,$5)`,
+		c.ID, FindingRetestAgentKey, fmt.Sprintf("Please retest vulnerability #%d", findingID), msg, c.CreatedByUserID)
 	if err != nil {
 		return nil, nil, false, err
 	}

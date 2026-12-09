@@ -45,6 +45,32 @@ type chatAttachment struct {
 	Abs string `json:"abs,omitempty"`
 }
 
+// chatSessionID is the session directory of a chat: conv-<id>, the id in its canonical form.
+var chatSessionID = regexp.MustCompile(`^conv-([1-9][0-9]{0,17})$`)
+
+// uploadSessionAllowed holds an upload into a chat's directory to the chat's access: only its
+// owner may add files to it (the same as sending to it), and a stranger is answered as for a chat
+// that does not exist. Any id that spells a chat directory in another way (conv-007, CONV-7, which
+// a case-insensitive disk resolves to the same directory) is refused, so no spelling reaches a
+// chat's files around the check. Other session ids are not chats and are left alone.
+func (s *Server) uploadSessionAllowed(w http.ResponseWriter, r *http.Request, id string) bool {
+	if len(id) < 5 || !strings.EqualFold(id[:5], "conv-") {
+		return true
+	}
+	m := chatSessionID.FindStringSubmatch(id)
+	if m == nil {
+		writeErr(w, 400, "invalid id")
+		return false
+	}
+	convID, _ := strconv.ParseInt(m[1], 10, 64)
+	pg := s.pg(w)
+	if pg == nil {
+		return false
+	}
+	_, _, ok := s.convAccess(w, r, pg, convID, convNeedOwner)
+	return ok
+}
+
 // chatUpload implements method-1 file support: it saves one or more files into a chat's
 // working dir under uploads/, so the agent opens them with its existing Read/Bash tools
 // and the sent message carries their paths. No LLM-layer change, no multimodal.
@@ -75,6 +101,9 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if !safeChatID.MatchString(id) {
 		writeErr(w, 400, "invalid id")
+		return
+	}
+	if sub == "sessions" && !s.uploadSessionAllowed(w, r, id) {
 		return
 	}
 	base := filepath.Join(s.m.dir, sub, id) // the directory uploads/ goes in

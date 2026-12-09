@@ -220,13 +220,13 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 		return p, false
 	}
 	if kind == "conversation" {
-		c, err := s.m.pg.GetConversation(id)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return p, false
+		// A chat's side questions are as private as the chat: reading the history is a read of
+		// the chat, asking or clearing is the owner's.
+		need := convNeedOwner
+		if r.Method == http.MethodGet {
+			need = convNeedRead
 		}
-		if c == nil {
-			writeErr(w, 404, "conversation not found")
+		if _, _, ok := s.convAccess(w, r, s.m.pg, id, need); !ok {
 			return p, false
 		}
 		p.ConversationID = id
@@ -508,6 +508,31 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 	}
 }
 
+// sideRequestAllowed lets a request of a task's side question through (tasks are shared) and
+// holds one of a chat's to the chat's access: need says what the route asks of the caller. A
+// caller who may not know the chat gets the answer of a request that does not exist.
+func (s *Server) sideRequestAllowed(w http.ResponseWriter, r *http.Request, e *sidequestion.Exchange, need convNeed) bool {
+	raw, isChat := strings.CutPrefix(e.SessionKey, "conv-")
+	if !isChat {
+		return true
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 404, "side question not found")
+		return false
+	}
+	_, _, denied := s.convAccessCore(r, s.m.pg, id, need)
+	switch {
+	case denied == nil:
+		return true
+	case denied.status == 404:
+		writeErr(w, 404, "side question not found")
+	default:
+		writeErr(w, denied.status, denied.msg)
+	}
+	return false
+}
+
 func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 	e, err := s.m.pg.SideRequest(r.Context(), r.PathValue("requestID"))
 	if err != nil {
@@ -516,6 +541,9 @@ func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if e == nil {
 		writeErr(w, 404, "side question not found")
+		return
+	}
+	if !s.sideRequestAllowed(w, r, e, convNeedOwner) {
 		return
 	}
 	s.side.mu.Lock()
@@ -545,6 +573,9 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if first == nil {
 		writeErr(w, 404, "side question not found")
+		return
+	}
+	if !s.sideRequestAllowed(w, r, first, convNeedRead) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
