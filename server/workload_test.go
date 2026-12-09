@@ -278,9 +278,6 @@ func (w *workload) chatStep(p *wlPerson, i int) {
 		w.t.Errorf("%s: create chat answered %d %s, want 200 and an id", p.name, code, body)
 		return
 	}
-	w.mu.Lock()
-	w.chats[made.ID] = p
-	w.mu.Unlock()
 	dir := filepath.Join(w.s.m.dir, "sessions", fmt.Sprintf("conv-%d", made.ID))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		w.t.Fatal(err)
@@ -288,6 +285,10 @@ func (w *workload) chatStep(p *wlPerson, i int) {
 	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("note of "+p.name), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
+	// Published only now, so the admin never picks a chat whose file is not there yet.
+	w.mu.Lock()
+	w.chats[made.ID] = p
+	w.mu.Unlock()
 
 	// Their own chat answers its owner.
 	code, body = w.do(p, "GET", fmt.Sprintf("/api/conversations/%d/messages", made.ID), "")
