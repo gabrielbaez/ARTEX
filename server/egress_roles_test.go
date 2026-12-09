@@ -15,10 +15,11 @@ import (
 // the production chain, so every request below is held to its route permission
 // first and to the handler's own role checks after.
 type egressEnv struct {
-	t                         *testing.T
-	s                         *Server
-	operator, approver, admin string
-	do                        func(method, path, body, token string) (int, string)
+	t                                     *testing.T
+	s                                     *Server
+	operator, approver, admin             string
+	operatorUser, approverUser, adminUser *db.User
+	do                                    func(method, path, body, token string) (int, string)
 }
 
 func newEgressEnv(t *testing.T) *egressEnv {
@@ -29,9 +30,9 @@ func newEgressEnv(t *testing.T) *egressEnv {
 	s.chatBusy = map[string]bool{}
 	s.chatCancel = map[string]context.CancelCauseFunc{}
 	e := &egressEnv{t: t, s: s}
-	_, e.operator = gateUser(t, s, "egress-operator", db.RoleOperator)
-	_, e.approver = gateUser(t, s, "egress-approver", db.RoleOperator, db.RoleApprover)
-	_, e.admin = gateUser(t, s, "egress-admin", db.RoleOperator, db.RoleAdmin)
+	e.operatorUser, e.operator = gateUser(t, s, "egress-operator", db.RoleOperator)
+	e.approverUser, e.approver = gateUser(t, s, "egress-approver", db.RoleOperator, db.RoleApprover)
+	e.adminUser, e.admin = gateUser(t, s, "egress-admin", db.RoleOperator, db.RoleAdmin)
 	e.do = func(method, path, body, token string) (int, string) {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -137,7 +138,7 @@ func TestTaskPatchGateOffNeedsApprover(t *testing.T) {
 // The same for a conversation's gate.
 func TestConversationGateOffNeedsApprover(t *testing.T) {
 	e := newEgressEnv(t)
-	c, err := e.s.m.pg.CreateConversationGated("auto", "gate", nil, true)
+	c, err := e.s.m.pg.CreateConversationOwned(&e.operatorUser.ID, "auto", "gate", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +157,10 @@ func TestConversationGateOffNeedsApprover(t *testing.T) {
 	}
 	e.reached("rename as an operator", "PATCH", path, `{"title":"renamed"}`, e.operator, 200)
 	e.reached("gate on as an operator", "PATCH", path, `{"target_gate":true}`, e.operator, 200)
+	// The approver is the chat's owner too, or the chat is not theirs to change.
+	if _, _, err := e.s.m.pg.AssignConversationOwner(c.ID, e.approverUser.ID); err != nil {
+		t.Fatal(err)
+	}
 	e.reached("gate off as an approver", "PATCH", path, `{"target_gate":false}`, e.approver, 200)
 	if gate() {
 		t.Error("an approver could not switch the conversation gate off")
@@ -294,13 +299,23 @@ func TestAgentWithPlatformToolsNeedsAdmin(t *testing.T) {
 		t.Cleanup(func() { _ = pg.DeleteConversation(id) })
 	}
 
-	// The conversation an admin made does not let an operator drive it. With no
-	// LLM configured an admin's message is answered 503, which is past the gate.
+	// The conversation an admin made is private: an operator is told it does not exist. Once an
+	// admin gives it to the operator it is theirs, and the agent's platform tools still keep
+	// them out. With no LLM configured an admin's message is answered 503, which is past the gate.
+	if got := send(adminConv, e.operator); got != 404 {
+		t.Errorf("message to an admin's private conversation as an operator: status %d, want 404", got)
+	}
+	if got := send(adminConv, e.admin); got == 401 || got == 403 || got == 404 {
+		t.Errorf("message to it as its owner, an admin: status %d, want it to get through", got)
+	}
+	if code, body := e.do("PUT", fmt.Sprintf("/api/conversations/%d/owner", adminConv), fmt.Sprintf(`{"user_id":%d}`, e.operatorUser.ID), e.admin); code != 200 {
+		t.Fatalf("assign the conversation to the operator: status %d %s", code, body)
+	}
 	if got := send(adminConv, e.operator); got != 403 {
 		t.Errorf("message to an admin's platform-tool conversation as an operator: status %d, want 403", got)
 	}
-	if got := send(adminConv, e.admin); got == 401 || got == 403 {
-		t.Errorf("message to it as an admin: status %d, want it to get through", got)
+	if got := send(adminConv, e.admin); got != 403 {
+		t.Errorf("message to it as an admin who no longer owns it: status %d, want 403", got)
 	}
 	// An agent unbound afterwards is open to the operator again; bound once
 	// more, an existing conversation is refused again.

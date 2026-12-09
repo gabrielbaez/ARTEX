@@ -310,7 +310,8 @@ func TestChatMentionConversationReceivesServerDetails(t *testing.T) {
 		}
 		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("References read")}}, "end_turn", llm.Usage{}, nil
 	}})
-	c, err := s.m.pg.CreateConversation("auto", "mention test", nil)
+	owner := retestUser(t, s, "mention-owner", db.RoleAdmin)
+	c, err := s.m.pg.CreateConversationOwned(&owner.ID, "auto", "mention test", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +321,7 @@ func TestChatMentionConversationReceivesServerDetails(t *testing.T) {
 	send := func(body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 		r.SetPathValue("id", strconv.FormatInt(c.ID, 10))
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, &Principal{Roles: []string{db.RoleAdmin}}))
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, &Principal{UserID: owner.ID, Username: owner.Username, Roles: []string{db.RoleAdmin}}))
 		w := httptest.NewRecorder()
 		s.pgSendConversationMessage(w, r)
 		return w

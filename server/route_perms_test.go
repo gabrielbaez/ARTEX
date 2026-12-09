@@ -61,6 +61,7 @@ var wantAdminRoutes = []string{
 	"GET /api/chat-bridges",
 	"PUT /api/chat-bridges/{kind}",
 	"POST /api/chat-bridges/{kind}/test",
+	"PUT /api/conversations/{id}/owner",
 	"POST /api/gc",
 	"PUT /api/intercept/judge",
 	"POST /api/intercept/pending/{id}/always-allow",

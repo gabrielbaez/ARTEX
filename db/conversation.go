@@ -196,6 +196,11 @@ func (d *DB) ListConversationsOwnedBy(userID int64) ([]*Conversation, error) {
 	return collectConversations(d.Query(`SELECT `+convCols+` FROM conversations WHERE created_by_user_id=$1`+convOrder, userID))
 }
 
+// GetConversationsByIDs returns the threads that exist among ids, in no set order.
+func (d *DB) GetConversationsByIDs(ids []int64) ([]*Conversation, error) {
+	return collectConversations(d.Query(`SELECT `+convCols+` FROM conversations WHERE id=ANY($1::bigint[])`, ids))
+}
+
 func collectConversations(rows *sql.Rows, err error) ([]*Conversation, error) {
 	if err != nil {
 		return nil, err
@@ -210,6 +215,27 @@ func collectConversations(rows *sql.Rows, err error) ([]*Conversation, error) {
 		out = append(out, &c)
 	}
 	return out, rows.Err()
+}
+
+// AssignConversationOwner makes userID the owner of chat id and returns the previous owner
+// (nil = it had none), read from the row locked for the update. found is false when there is
+// no such chat.
+func (d *DB) AssignConversationOwner(id, userID int64) (from *int64, found bool, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow(`SELECT created_by_user_id FROM conversations WHERE id=$1 FOR UPDATE`, id).Scan(&from); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if _, err := tx.Exec(`UPDATE conversations SET created_by_user_id=$2 WHERE id=$1`, id, userID); err != nil {
+		return nil, false, err
+	}
+	return from, true, tx.Commit()
 }
 
 // GetConversation returns one thread (nil, nil if absent).
@@ -448,4 +474,34 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// AppendChatViewOnce writes e, the audit event of an admin reading a chat they do not own,
+// unless this session already did for this chat, and reports whether it wrote. The mark
+// (chat_view_marks) and the event commit together: parallel calls for one session and chat
+// write one event, and a call whose event cannot be written leaves no mark, so the next
+// read tries again. The first read is a plain SELECT so a poll of an already audited
+// chat costs one cheap query.
+func (d *DB) AppendChatViewOnce(sessionID string, convID int64, e AuditEvent) (bool, error) {
+	var seen bool
+	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_view_marks WHERE session_id=$1 AND conversation_id=$2)`,
+		sessionID, convID).Scan(&seen); err != nil || seen {
+		return false, err
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO chat_view_marks(session_id, conversation_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, sessionID, convID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err := d.AppendAuditTx(tx, e); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }

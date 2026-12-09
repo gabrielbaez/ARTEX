@@ -615,13 +615,13 @@ func (s *Server) taskRevokeTargetPin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) convListTargetPins(w http.ResponseWriter, r *http.Request) {
-	if _, c, ok := s.convByID(w, r); ok {
+	if _, c, ok := s.convByID(w, r, convNeedRead); ok {
 		s.listTargetPins(w, db.TargetScopeRef{ConversationID: c.ID})
 	}
 }
 
 func (s *Server) convRevokeTargetPin(w http.ResponseWriter, r *http.Request) {
-	if _, c, ok := s.convByID(w, r); ok {
+	if _, c, ok := s.convByID(w, r, convNeedModerate); ok {
 		s.revokeTargetPin(w, r, db.TargetScopeRef{ConversationID: c.ID})
 	}
 }
