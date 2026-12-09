@@ -475,7 +475,7 @@ func TestPinRevokeEvents(t *testing.T) {
 	}
 
 	// A conversation's pin.
-	conv, err := pg.CreateConversationGated("auto", "pin events", nil, true)
+	conv, err := pg.CreateConversationOwned(&e.approver.ID, "auto", "pin events", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

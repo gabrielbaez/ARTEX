@@ -184,10 +184,7 @@ func (f *sideHTTPFixture) call(t *testing.T, method, path string, body any, want
 }
 func (f *sideHTTPFixture) conversation(t *testing.T) (sidequestion.Parent, string) {
 	t.Helper()
-	c, err := f.m.pg.CreateConversation("mainagent", "side HTTP", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := convOwnedByArtex(t, f.m.pg, "mainagent", "side HTTP")
 	t.Cleanup(func() { _ = f.m.pg.DeleteConversation(c.ID) })
 	return sidequestion.Parent{ConversationID: c.ID}, fmt.Sprintf("/api/conversations/%d/side-questions", c.ID)
 }
