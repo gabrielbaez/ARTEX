@@ -27,13 +27,18 @@ export function createdByLabel(task: Pick<Task, "created_by" | "created_via">): 
 }
 
 /**
- * Who last started the task. A task nobody has started yet says so ("none"); a start with
- * no person was automated (queue, reconcile, trigger), which reads like its creator's kind:
+ * Who last started the task. A task nobody has started yet (still created or queued, with
+ * no human start) says so ("none"). Otherwise a start with no person was automated (queue,
+ * reconcile, trigger): the server leaves last_started_at empty for those, so the status is
+ * what tells a started task from one that never ran. It reads like the creator's kind:
  * automated for an agent's or a trigger's task, unknown otherwise.
  */
-export function startedByLabel(task: Pick<Task, "last_started_by" | "last_started_at" | "created_via">): Attribution {
+export function startedByLabel(
+  task: Pick<Task, "last_started_by" | "last_started_at" | "created_via" | "status">,
+): Attribution {
   if (task.last_started_by) return { kind: "person", name: personName(task.last_started_by) };
-  if (!task.last_started_at && task.created_via !== "legacy") return { kind: "none", label: "—" };
+  const neverRan = task.status === "created" || task.status === "queued";
+  if (!task.last_started_at && neverRan && task.created_via !== "legacy") return { kind: "none", label: "—" };
   return automatedLabel(task.created_via) ?? { kind: "unknown", label: t("Unknown") };
 }
 

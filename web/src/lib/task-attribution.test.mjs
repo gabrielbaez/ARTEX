@@ -38,20 +38,48 @@ test("created by names the person, an automated source, or unknown, never a gues
 test("started by tells a task nobody started from an automated or legacy start", () => {
   const at = "2026-01-10T12:00:00Z";
   assert.equal(
-    attributionText(startedByLabel({ last_started_by: alice, last_started_at: at, created_via: "user" })),
+    attributionText(
+      startedByLabel({ last_started_by: alice, last_started_at: at, created_via: "user", status: "running" }),
+    ),
     "Alice A",
   );
-  assert.equal(startedByLabel({ last_started_by: null, last_started_at: null, created_via: "user" }).kind, "none");
   assert.equal(
-    attributionText(startedByLabel({ last_started_by: null, last_started_at: at, created_via: "agent" })),
+    startedByLabel({ last_started_by: null, last_started_at: null, created_via: "user", status: "created" }).kind,
+    "none",
+  );
+  assert.equal(
+    startedByLabel({ last_started_by: null, last_started_at: null, created_via: "agent", status: "queued" }).kind,
+    "none",
+  );
+  // An agent's or a trigger's task that only ever ran automatically has no start time.
+  assert.equal(
+    attributionText(
+      startedByLabel({ last_started_by: null, last_started_at: null, created_via: "agent", status: "running" }),
+    ),
     "Automated (agent)",
   );
   assert.equal(
-    attributionText(startedByLabel({ last_started_by: null, last_started_at: at, created_via: "trigger" })),
+    attributionText(
+      startedByLabel({ last_started_by: null, last_started_at: null, created_via: "trigger", status: "done" }),
+    ),
     "Automated (trigger)",
   );
   assert.equal(
-    attributionText(startedByLabel({ last_started_by: null, last_started_at: null, created_via: "legacy" })),
+    attributionText(
+      startedByLabel({ last_started_by: null, last_started_at: at, created_via: "agent", status: "running" }),
+    ),
+    "Automated (agent)",
+  );
+  assert.equal(
+    attributionText(
+      startedByLabel({ last_started_by: null, last_started_at: at, created_via: "trigger", status: "running" }),
+    ),
+    "Automated (trigger)",
+  );
+  assert.equal(
+    attributionText(
+      startedByLabel({ last_started_by: null, last_started_at: null, created_via: "legacy", status: "created" }),
+    ),
     "Unknown",
   );
 });
