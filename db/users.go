@@ -168,6 +168,36 @@ func (d *DB) GetUserByID(id int64) (*User, error) {
 	return d.getUser(`SELECT `+userCols+` FROM users WHERE id=$1`, id)
 }
 
+// UserBrief is how an attribution field names a user: enough to show who, not
+// an account record (no email, roles or status).
+type UserBrief struct {
+	ID          int64  `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+// UserBriefs returns the brief of every existing user among ids, in one query
+// (never one per id). Ids of deleted users are simply absent from the map.
+func (d *DB) UserBriefs(ids []int64) (map[int64]UserBrief, error) {
+	out := map[int64]UserBrief{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`SELECT id, username, display_name FROM users WHERE id = ANY($1::bigint[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u UserBrief
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName); err != nil {
+			return nil, err
+		}
+		out[u.ID] = u
+	}
+	return out, rows.Err()
+}
+
 // GetUserByUsername matches the username case-insensitively, as the unique
 // index does, and returns nil when there is no such user. Disabled users are
 // returned too: the caller decides what a disabled account may do.
