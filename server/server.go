@@ -1379,7 +1379,7 @@ func (s *Server) recentActivityAll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(rows), "cursor": 0})
+	writeJSON(w, 200, map[string]any{"items": s.activityDTOsWithActors(rows), "cursor": 0})
 }
 
 // queryTask is namedTask for ?task=<id>.
@@ -1508,6 +1508,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 // worker is always stopped before state mutation/cleanup, preventing tool output
 // that arrives after the user action from recreating deleted blackboard records.
 func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -1543,6 +1547,8 @@ func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
+	// The reason is free text: it stays in the intent, not in this row.
+	s.recordAction(t, by, "intent_"+req.Action, fmt.Sprintf("Intent #%d: %s", iid, req.Action), map[string]any{"intent_id": iid})
 	writeJSON(w, 200, result)
 }
 
@@ -2150,13 +2156,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	s.recordAction(t, by, "create", "Task created", map[string]any{"created_via": db.TaskCreatedViaUser})
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent, by)
-	dto := taskDTO(t, s.resolvedTaskStatus(t))
-	one := []TaskDTO{dto}
-	s.applyTaskAttribution(one, []*Task{t})
-	writeJSON(w, 201, one[0])
+	writeJSON(w, 201, s.fullTaskDTO(t))
 }
 
 func (s *Server) validateTaskProfileIDs(ids []int64) error {
@@ -2516,6 +2520,10 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -2541,10 +2549,15 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.recordAction(t, by, "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
 	writeJSON(w, 200, ts)
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -2570,6 +2583,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.recordAction(t, by, "scope_delete", fmt.Sprintf("Scope row #%d removed", scopeID), map[string]any{"scope_id": scopeID})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -3453,7 +3467,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor})
+	writeJSON(w, 200, map[string]any{"items": s.activityDTOsWithActors(items), "cursor": cursor})
 }
 
 // parseActivitySession maps a stable session key (main | plan | intent:<ID>) to a
@@ -3583,7 +3597,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 		earliest = items[0].ID
 	}
 	writeJSON(w, 200, map[string]any{
-		"items":           activityDTOs(items),
+		"items":           s.activityDTOsWithActors(items),
 		"snapshot_cursor": snapshot,
 		"earliest_cursor": earliest,
 		"has_more":        hasMore,
@@ -5150,6 +5164,10 @@ func atoiDefault(s string, d int) int {
 const maxExtendTaskSeconds = 3600
 
 func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
+	by, humanOK := s.requireHumanActor(w, r)
+	if !humanOK {
+		return
+	}
 	id := r.PathValue("id")
 	t, ok := s.m.Task(id)
 	if !ok {
@@ -5189,11 +5207,11 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.engine != nil {
 		s.engine.ExtendTaskDeadline(s.ctx, t, dlUnix)
-		s.engine.emitActivity(t, db.Activity{
+		s.engine.emitActivity(t, actedBy(db.Activity{
 			Worker:  "system",
 			Kind:    "text",
 			Summary: fmt.Sprintf("Task timeout extended by +%ds (total budget=%ds)", req.Seconds, newTimeout),
-		})
+		}, by))
 	}
 	var remS int64
 	if dlUnix > 0 {

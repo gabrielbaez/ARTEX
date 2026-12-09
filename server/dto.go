@@ -552,6 +552,13 @@ type ActivityDTO struct {
 	OutputTokens     *int `json:"output_tokens,omitempty"`
 	CacheReadTokens  *int `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
+	// Who did it. actor_kind: human | automated | legacy (a row from before actors;
+	// absent on rows that have none, such as conversation activity). actor is the
+	// person's current name, null once the user is deleted; actor_name keeps the
+	// name the row was written with.
+	Actor     *UserRefDTO `json:"actor"`
+	ActorName string      `json:"actor_name,omitempty"`
+	ActorKind string      `json:"actor_kind,omitempty"`
 }
 
 func activityDTO(a db.Activity) ActivityDTO {
@@ -576,6 +583,13 @@ func activityDTO(a db.Activity) ActivityDTO {
 		CacheReadTokens:  a.CacheReadTokens,
 		CacheWriteTokens: a.CacheWriteTokens,
 		MainSeg:          a.MainSeg,
+		ActorName:        a.ActorName,
+		ActorKind:        a.ActorKind,
+	}
+	if a.ActorUserID != nil {
+		// The snapshot, for a row that did not come through activityDTOsWithActors
+		// (the live stream); a list replaces it with the current names.
+		d.Actor = &UserRefDTO{ID: *a.ActorUserID, Username: a.ActorName, DisplayName: a.ActorName}
 	}
 	if a.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(a.SourceTaskID)

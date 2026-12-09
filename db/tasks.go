@@ -577,7 +577,11 @@ type TaskPatch struct {
 	// TargetGate flips the per-task target-gate opt-in; nil = leave unchanged.
 	TargetGate *bool
 	ChangedBy  string
-	ClientIP   string
+	// ActorUserID and ActorName are the person making a target gate change, written
+	// to the activity row it records (ChangedBy stays in its metadata).
+	ActorUserID *int64
+	ActorName   string
+	ClientIP    string
 }
 
 // UpdateTask applies a metadata patch and records target gate changes in task activity.
@@ -616,7 +620,7 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 		_, err = d.Exploration(task.ExplorationID).appendActivity(tx, Activity{
 			Worker: "system", Kind: "target_gate_changed",
 			Summary:  fmt.Sprintf("Target gate changed from %t to %t", before, task.TargetGate),
-			Metadata: metadata,
+			Metadata: metadata, ActorUserID: patch.ActorUserID, ActorName: patch.ActorName,
 		})
 		if err != nil {
 			return nil, err
