@@ -31,6 +31,11 @@ const SERVER_EVENTS = [
   "decision.rule_changed",
   "decision.target_gate",
   "task.deleted",
+  // server/conversation_access.go: private chats.
+  "chat.viewed",
+  "chat.stopped",
+  "chat.deleted",
+  "chat.owner_assigned",
 ];
 
 // The reason codes the server writes: password sign-in (server/audit.go), single sign-on (server/oidc.go, the test
@@ -72,6 +77,9 @@ const SERVER_REASONS = [
   "exemptions",
   "deleted",
   "archive_delete_queued",
+  // server/conversation_access.go
+  "owner",
+  "admin",
 ];
 
 const event = (id, extra = {}) => ({
@@ -92,13 +100,15 @@ const page = (ids, next) => ({ events: ids.map((id) => event(id)), next_before: 
 
 // The decision events are read from the Go source, so a code the server adds without a label here fails this test
 // instead of showing as a raw code on the page.
-test("every decision event and reason in server/decision_audit.go has a label", () => {
-  const source = readFileSync(new URL("../../../../../../../server/decision_audit.go", import.meta.url), "utf8");
+test("every decision and chat event and reason in server/decision_audit.go and server/conversation_access.go has a label", () => {
+  const source = ["decision_audit.go", "conversation_access.go"]
+    .map((f) => readFileSync(new URL(`../../../../../../../server/${f}`, import.meta.url), "utf8"))
+    .join("\n");
   const values = (prefix) =>
     [...source.matchAll(new RegExp(`^\\s*${prefix}\\w+\\s*=\\s*"([^"]+)"`, "gm"))].map((m) => m[1]);
   const events = values("auditEvent");
   const reasons = values("auditReason");
-  assert.ok(events.length >= 8 && reasons.length >= 14, `found ${events.length} events and ${reasons.length} reasons`);
+  assert.ok(events.length >= 12 && reasons.length >= 16, `found ${events.length} events and ${reasons.length} reasons`);
   for (const e of events) {
     assert.ok(AUDIT_EVENTS.includes(e), `${e} is not in the event filter`);
     assert.notEqual(eventLabel(e), e, `${e} has no label`);

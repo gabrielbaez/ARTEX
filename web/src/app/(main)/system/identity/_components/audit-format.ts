@@ -27,6 +27,10 @@ export const AUDIT_EVENTS = [
   "decision.rule_changed",
   "decision.target_gate",
   "task.deleted",
+  "chat.viewed",
+  "chat.stopped",
+  "chat.deleted",
+  "chat.owner_assigned",
 ] as const;
 
 /** An event's name as people say it. */
@@ -74,6 +78,14 @@ export function eventLabel(event: string): string {
       return t("Target gate changed");
     case "task.deleted":
       return t("Task deleted");
+    case "chat.viewed":
+      return t("Chat opened by an admin");
+    case "chat.stopped":
+      return t("Chat run stopped");
+    case "chat.deleted":
+      return t("Chat deleted");
+    case "chat.owner_assigned":
+      return t("Chat owner assigned");
   }
   return event;
 }
@@ -125,6 +137,9 @@ export const AUDIT_REASONS = [
   // Deleting a task (task.deleted)
   "deleted",
   "archive_delete_queued",
+  // Who stopped or deleted a chat (chat.stopped, chat.deleted)
+  "owner",
+  "admin",
 ] as const;
 
 /**
@@ -207,6 +222,10 @@ export function reasonLabel(event: string, reason: string): string {
       return t("Deleted");
     case "archive_delete_queued":
       return t("Permanent deletion of the archive queued");
+    case "owner":
+      return t("By the chat's owner");
+    case "admin":
+      return t("By an admin");
   }
   return reason;
 }

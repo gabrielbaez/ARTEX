@@ -2,11 +2,14 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ArrowUpIcon,
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  FolderOpenIcon,
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
@@ -17,6 +20,7 @@ import {
   PlusIcon,
   Square,
   Trash2Icon,
+  UserPlusIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
@@ -53,11 +57,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { useCurrentUser, useHasRole } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
+import { canWriteChat, chatFilesPath, ownerLabel, readOnlyBanner } from "@/lib/chat-owner";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -66,6 +72,7 @@ import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AssignOwnerDialog } from "./_components/assign-owner-dialog";
 import { chatPageReducer, conversationIsPinned, initChatPageState } from "./_state/chat-page.reducer";
 import { chatViewReducer, initChatViewState } from "./_state/chat-view.reducer";
 import { draftChatReducer, initialDraftChatState } from "./_state/draft-chat.reducer";
@@ -484,10 +491,13 @@ function ChatView({
   initial,
   onTitleMaybeChanged,
   onConvUpdated,
+  readOnly,
 }: {
   conv: Conversation;
   agents: Agent[];
   profiles: LLMProfile[];
+  // An admin reading a chat they do not own: no composer, upload, LLM switch or side question; stopping stays.
+  readOnly: boolean;
   // pending text + already-uploaded attachments handed off from a draft that
   // created this conversation via the paperclip (consumed once, on mount).
   initial?: { input?: string; attachments?: ChatAttachment[] };
@@ -767,7 +777,16 @@ function ChatView({
           <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
         )}
         {running && <LiveBadge />}
-        <SideQuestionButton side={side} />
+        {!readOnly && <SideQuestionButton side={side} />}
+        <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground shrink-0">
+          <Link
+            href={`/function/workspace?path=${encodeURIComponent(chatFilesPath(conv.id))}`}
+            title={t("Files of this chat")}
+            aria-label={t("Files of this chat")}
+          >
+            <FolderOpenIcon />
+          </Link>
+        </Button>
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title={t("Agent loop turns (model calls)")} className="tabular-nums">
@@ -817,32 +836,46 @@ function ChatView({
         <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
       </div>
 
-      <Composer
-        value={input}
-        onChange={(value) => dispatch({ type: "composerChanged", patch: { input: value } })}
-        onSend={send}
-        disabled={running || sending}
-        allowBtw
-        placeholder={
-          running
-            ? t("Agent is replying; type /btw to ask a side question…")
-            : t("Type a message, @ to reference records, Enter to send")
-        }
-        running={running}
-        onStop={stop}
-        stopDisabled={stopping}
-        attachments={attachments}
-        onPickFiles={pickFiles}
-        onRemoveAttachment={(path) => dispatch({ type: "attachmentRemoved", path })}
-        uploading={uploading}
-      />
-      <LLMProfileRow
-        profiles={profiles}
-        selected={currentProfileId}
-        onChange={changeProfile}
-        disabled={running || sending}
-        rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
-      />
+      {readOnly ? (
+        <div className="flex items-center gap-2 border-t p-3 text-sm" role="status">
+          <span className="text-muted-foreground min-w-0 flex-1">{readOnlyBanner(conv)}</span>
+          {running && (
+            <Button size="sm" variant="destructive" onClick={stop} disabled={stopping} title={t("Stop this run")}>
+              <Square className="size-3.5 fill-current" />
+              {t("Stop")}
+            </Button>
+          )}
+        </div>
+      ) : (
+        <>
+          <Composer
+            value={input}
+            onChange={(value) => dispatch({ type: "composerChanged", patch: { input: value } })}
+            onSend={send}
+            disabled={running || sending}
+            allowBtw
+            placeholder={
+              running
+                ? t("Agent is replying; type /btw to ask a side question…")
+                : t("Type a message, @ to reference records, Enter to send")
+            }
+            running={running}
+            onStop={stop}
+            stopDisabled={stopping}
+            attachments={attachments}
+            onPickFiles={pickFiles}
+            onRemoveAttachment={(path) => dispatch({ type: "attachmentRemoved", path })}
+            uploading={uploading}
+          />
+          <LLMProfileRow
+            profiles={profiles}
+            selected={currentProfileId}
+            onChange={changeProfile}
+            disabled={running || sending}
+            rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
+          />
+        </>
+      )}
     </SideQuestionWorkspace>
   );
 }
@@ -867,10 +900,19 @@ const ConversationItem = React.memo(function ConversationItem({
   selectionMode,
   selectedForDelete,
   onSelectedForDeleteChange,
+  canWrite,
+  showOwner,
+  onAssign,
 }: {
   conv: Conversation;
   agent?: Agent;
   showAgent?: boolean;
+  // The user owns the chat: only then are rename and pin offered.
+  canWrite: boolean;
+  // The list shows other people's chats (an admin's "All chats"), so each row names its owner.
+  showOwner: boolean;
+  // An admin's "Assign to"; undefined for everyone else.
+  onAssign?: (conversation: Conversation) => void;
   active: boolean;
   renaming: boolean;
   renameText: string;
@@ -934,8 +976,8 @@ const ConversationItem = React.memo(function ConversationItem({
         <button
           type="button"
           onClick={() => onSelect(conv.id)}
-          onDoubleClick={() => onStartRename(conv)}
-          title={t("Double-click to rename")}
+          onDoubleClick={canWrite ? () => onStartRename(conv) : undefined}
+          title={canWrite ? t("Double-click to rename") : undefined}
           className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left"
         >
           <div className="flex min-w-0 items-center gap-1.5">
@@ -966,6 +1008,11 @@ const ConversationItem = React.memo(function ConversationItem({
             </span>
             <span className="shrink-0 opacity-60">#{conv.id}</span>
           </div>
+          {showOwner && (
+            <div className="text-muted-foreground min-w-0 truncate text-[11px]" title={t("Owner")}>
+              {ownerLabel(conv)}
+            </div>
+          )}
         </button>
       )}
       <DropdownMenu>
@@ -980,16 +1027,26 @@ const ConversationItem = React.memo(function ConversationItem({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuGroup>
-            <DropdownMenuItem onSelect={() => onStartRename(conv)}>
-              <PencilIcon />
-              {t("Rename")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onTogglePinned(conv)}>
-              {pinned ? <PinOffIcon /> : <PinIcon />}
-              {pinned ? t("Unpin") : t("Pin")}
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
+          {canWrite && (
+            <DropdownMenuGroup>
+              <DropdownMenuItem onSelect={() => onStartRename(conv)}>
+                <PencilIcon />
+                {t("Rename")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onTogglePinned(conv)}>
+                {pinned ? <PinOffIcon /> : <PinIcon />}
+                {pinned ? t("Unpin") : t("Pin")}
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          )}
+          {onAssign && (
+            <DropdownMenuGroup>
+              <DropdownMenuItem onSelect={() => onAssign(conv)}>
+                <UserPlusIcon />
+                {t("Assign to")}
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
@@ -1075,6 +1132,14 @@ export default function ChatPage() {
   }, []);
   const [approvalID] = useQueryState("approval", "");
   const sourceRequested = Boolean(approvalID);
+  // Chats are private to their owner. An admin may list everyone's with ?scope=all and read them.
+  const me = useCurrentUser();
+  const isAdmin = useHasRole("admin");
+  const [scopeParam] = useQueryState("scope", "");
+  const allScope = isAdmin && scopeParam === "all";
+  const scopeName = allScope ? "all" : "mine";
+  const [loadedScope, setLoadedScope] = React.useState<"all" | "mine" | null>(null);
+  const [assigning, setAssigning] = React.useState<Conversation | null>(null);
   const { agentFilter, visibleCount: visibleConversationCount, collapsedAgents } = state.sidebar;
   const { id: renamingId, text: renameText } = state.rename;
   // selectionMode gates the multi-select UI: off by default (clean list, no
@@ -1093,15 +1158,16 @@ export default function ChatPage() {
   const reloadConvs = React.useCallback(async () => {
     const seq = ++conversationListSeq.current;
     try {
-      const items = await api.conversations();
+      const items = await api.conversations(scopeName === "all" ? "all" : undefined);
       if (seq === conversationListSeq.current) {
         dispatch({ type: "list/loaded", items });
         dispatch({ type: "list/loadFinished" });
+        setLoadedScope(scopeName);
       }
     } catch {
       // Preserve the selected transcript and list on a transient poll failure.
     }
-  }, []);
+  }, [scopeName]);
   React.useEffect(() => {
     api
       .agents()
@@ -1178,6 +1244,17 @@ export default function ChatPage() {
   }, [selectedId]);
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
+  // The list is the caller's own, so a link to someone else's chat is not in it. An admin looks in everyone's
+  // before giving up; anyone else, or an admin who has, is told the chat is not there (the server answers the
+  // same for a chat that is gone and one that is someone else's).
+  React.useEffect(() => {
+    if (isAdmin && !allScope && selectedId !== null && !selected && loadedScope === "mine") {
+      updateQuery({ scope: "all" }, "replace");
+    }
+  }, [isAdmin, allScope, selectedId, selected, loadedScope]);
+  const notFound =
+    selectedId !== null && !selected && convsLoaded && loadedScope === scopeName && !(isAdmin && !allScope);
+  const toggleAllChats = () => updateQuery({ scope: allScope ? null : "all" });
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const filteredConversations = React.useMemo(
     () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
@@ -1366,6 +1443,18 @@ export default function ChatPage() {
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {isAdmin && (
+              <Button
+                size="sm"
+                variant={allScope ? "secondary" : "outline"}
+                aria-pressed={allScope}
+                className="w-full"
+                onClick={toggleAllChats}
+                disabled={bulkDeleting}
+              >
+                {allScope ? t("Showing all chats") : t("Show all chats")}
+              </Button>
+            )}
             {convs.length > 0 &&
               (selectionMode ? (
                 <div className="flex items-center gap-2 px-1">
@@ -1442,6 +1531,9 @@ export default function ChatPage() {
                   selectionMode={selectionMode}
                   selectedForDelete={selectedConversationIds.has(c.id)}
                   onSelectedForDeleteChange={toggleConversationSelected}
+                  canWrite={canWriteChat(c, me)}
+                  showOwner={allScope}
+                  onAssign={isAdmin ? setAssigning : undefined}
                 />
               ))}
               {agentGroups.map((group) => {
@@ -1474,6 +1566,9 @@ export default function ChatPage() {
                           selectionMode={selectionMode}
                           selectedForDelete={selectedConversationIds.has(c.id)}
                           onSelectedForDeleteChange={toggleConversationSelected}
+                          canWrite={canWriteChat(c, me)}
+                          showOwner={allScope}
+                          onAssign={isAdmin ? setAssigning : undefined}
                         />
                       ))}
                   </React.Fragment>
@@ -1505,7 +1600,16 @@ export default function ChatPage() {
               initial={pendingByConv[selected.id]}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
+              readOnly={!canWriteChat(selected, me)}
             />
+          ) : notFound ? (
+            <div role="status" className="p-6 text-sm text-muted-foreground">
+              {t("This conversation was not found. It may have been deleted, or it belongs to someone else.")}
+            </div>
+          ) : selectedId !== null && !convsLoaded ? (
+            <div role="status" className="p-6 text-sm text-muted-foreground">
+              {t("Loading the conversation…")}
+            </div>
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">
               {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
@@ -1527,6 +1631,7 @@ export default function ChatPage() {
           )}
         </div>
       </div>
+      <AssignOwnerDialog conv={assigning} onClose={() => setAssigning(null)} onAssigned={() => void reloadConvs()} />
       <AlertDialog open={bulkDeleteOpen} onOpenChange={(open) => dispatch({ type: "bulkDeleteOpenChanged", open })}>
         <AlertDialogContent>
           <AlertDialogHeader>
