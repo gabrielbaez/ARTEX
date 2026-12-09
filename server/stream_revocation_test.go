@@ -50,7 +50,9 @@ func TestStreamsEndAfterRevocation(t *testing.T) {
 		}
 	})
 	ts := httptest.NewServer(f.handler)
-	t.Cleanup(ts.Close)
+	// A stream the server failed to end would block Close for as long as it
+	// lives: cut the connections first so a failure is a failure, not a hang.
+	t.Cleanup(func() { ts.CloseClientConnections(); ts.Close() })
 
 	version, ok := s.sessionVersion()
 	if !ok {
@@ -177,5 +179,54 @@ func TestStreamsEndAfterRevocation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// With no ping to help (an hour away), a frame that arrives after the session
+// was revoked is not written: the shared browser stream checks the session
+// before every frame, so a revoked person never receives the page they were
+// not allowed to see.
+func TestBrowserStreamChecksSessionBeforeEachFrame(t *testing.T) {
+	f := newSideHTTPFixture(t)
+	s := f.s
+	s.browser = newSharedBrowser(s.ctx, sharedBrowserConfig{})
+	ping := streamPingInterval
+	streamPingInterval = time.Hour
+	t.Cleanup(func() { streamPingInterval = ping })
+	ts := httptest.NewServer(f.handler)
+	t.Cleanup(func() { ts.CloseClientConnections(); ts.Close() })
+
+	u := roleUser(t, f.m.pg, "frame", db.RoleOperator)
+	tok := tokenFor(t, s, u)
+	req, _ := http.NewRequest("GET", ts.URL+"/api/browser/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := ts.Client().Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("stream: %v %v", resp, err)
+	}
+	defer resp.Body.Close()
+	body := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(resp.Body); body <- b }()
+
+	time.Sleep(100 * time.Millisecond) // subscribed
+	out, err := http.NewRequest("POST", ts.URL+"/api/auth/logout", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Header.Set("Authorization", "Bearer "+tok)
+	r, err := ts.Client().Do(out)
+	if err != nil || r.StatusCode/100 != 2 {
+		t.Fatalf("logout: %v %v", r, err)
+	}
+	r.Body.Close()
+	s.browser.publish([]byte(`{"secret":"frame-after-revocation"}`))
+
+	select {
+	case b := <-body:
+		if bytes.Contains(b, []byte("frame-after-revocation")) {
+			t.Fatalf("a revoked session was sent a frame: %q", b)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stream is still open after a frame arrived for a revoked session")
 	}
 }
