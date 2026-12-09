@@ -75,6 +75,9 @@ var chatRouteClass = map[string]string{
 	"POST /api/conversations/{id}/stop":                     "moderate",
 	"GET /api/conversations/{id}/messages/{seq}":            "read",
 	"PUT /api/conversations/{id}/owner":                     "assign",
+	"GET /api/conversations/{id}/side-questions":            "read",
+	"POST /api/conversations/{id}/side-questions":           "owner",
+	"DELETE /api/conversations/{id}/side-questions":         "owner",
 	"GET /api/conversations/{id}/target-pins":               "read",
 	"POST /api/conversations/{id}/target-pins/{pid}/revoke": "moderate",
 }
@@ -91,6 +94,8 @@ func chatRequest(pattern string, id int64, assignTo int64) (method, path, body s
 		body = `{"message":"hello"}`
 	case "PUT /api/conversations/{id}/owner":
 		body = fmt.Sprintf(`{"user_id":%d}`, assignTo)
+	case "POST /api/conversations/{id}/side-questions":
+		body = `{"question":"q","client_request_id":"c"}`
 	}
 	return
 }
@@ -101,11 +106,17 @@ func chatRequest(pattern string, id int64, assignTo int64) (method, path, body s
 // refusal carries the chat's data.
 func TestChatRoutesAccessTable(t *testing.T) {
 	e := newChatAccessEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	e.s.ctx = ctx
+	e.s.initSideQuestions()
+	t.Cleanup(func() {
+		cancel()
+		<-e.s.side.done
+	})
+
 	for pattern := range e.s.apiRoutes().perms {
 		_, path, _ := strings.Cut(pattern, " ")
-		// The side questions of a chat are held to the chat's access in the next branch, with the
-		// other places that hold a chat's data; their rows join this table there.
-		if _, ok := chatRouteClass[pattern]; !ok && strings.HasPrefix(path, "/api/conversations") && !strings.HasSuffix(path, "/side-questions") {
+		if _, ok := chatRouteClass[pattern]; !ok && strings.HasPrefix(path, "/api/conversations") {
 			t.Errorf("route %q names a chat and is not classified in chatRouteClass", pattern)
 		}
 	}

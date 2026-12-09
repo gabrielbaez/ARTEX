@@ -193,6 +193,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10, $11, $2::bigint IS NOT N
 	return id, err
 }
 
+// InterceptFromChat says whether approval request id was made in a chat, which stays true after the
+// chat is deleted (conversation_id is then NULL). A request that is not there is not from a chat.
+func (d *DB) InterceptFromChat(id int64) (bool, error) {
+	var from bool
+	err := d.QueryRow(`SELECT from_chat FROM intercept_pending WHERE id=$1`, id).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return from, err
+}
+
 const interceptPendingCols = `id, rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, created_at, decision_source, decided_by`
 
 func scanInterceptPending(s interface{ Scan(...any) error }, p *InterceptPending) error {
