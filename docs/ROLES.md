@@ -38,7 +38,8 @@ The server enforces every rule below. The console hides or disables controls to 
 | Retarget a task to a new host | ❌ unless also Approver | ✅ | ❌ |
 | Task scope (add or approve) | ❌ unless also Approver | ✅ | ❌ |
 | **Chats**: create, message, upload (normal agents) | ✅ * | ✅ * | ✅ |
-| Chats: the list shows only the chats you created; **All chats** (`?scope=all`, with each chat's owner, and chats nobody owns) | ✅ | ❌ | ❌ |
+| Chats: the list shows the chats you created (every role) | ✅ | ✅ | ✅ |
+| Chats: **All chats** (`?scope=all`, with each chat's owner, and the chats nobody owns) | ✅ | ❌ | ❌ |
 | Chats, task chat or finding retests with an agent bound to a platform tool (by default the **Auto** agent, which can create MCP servers, tools and skills) | ✅ | ❌ unless also Admin | ❌ |
 | **Intercepts**: decide pending requests (allow or deny, single or batch) | ❌ unless also Approver | ✅ | ❌ |
 | Intercepts: "always allow" (creates a standing global rule) | ✅ | ❌ unless also Admin | ❌ |

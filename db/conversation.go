@@ -132,6 +132,33 @@ WHERE id=$1 RETURNING `+convCols, c.ID, llmProfileID))
 	return &c, nil
 }
 
+// SoleUserID is the id of the only user, or nil when there are none or several. A single-user
+// install behaves as it did before accounts: everything belongs to that user.
+func (d *DB) SoleUserID() (*int64, error) {
+	var id sql.NullInt64
+	if err := d.QueryRow(`SELECT CASE WHEN count(*) = 1 THEN min(id) END FROM users`).Scan(&id); err != nil {
+		return nil, err
+	}
+	if !id.Valid {
+		return nil, nil
+	}
+	return &id.Int64, nil
+}
+
+// AdoptOrphanChats gives every chat without an owner to the only user, and does nothing at all
+// while there are two or more users (such a chat is then unowned on purpose, for admins only).
+// It runs at each start, so chats from before private chats stay with the one person who
+// had them. It returns how many chats it assigned.
+func (d *DB) AdoptOrphanChats() (int64, error) {
+	res, err := d.Exec(`UPDATE conversations SET created_by_user_id = u.id
+FROM (SELECT CASE WHEN count(*) = 1 THEN min(id) END AS id FROM users) u
+WHERE conversations.created_by_user_id IS NULL AND u.id IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // UpdateConversationProfile sets (or clears) the LLM profile override for a conversation.
 func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 	tx, err := d.Begin()

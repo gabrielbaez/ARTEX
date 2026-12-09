@@ -908,7 +908,14 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		}
 	}()
 	pg := s.m.pg
-	c, err := pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
+	// A trigger has no person behind it. On a single-user install the chat is still that user's, as
+	// it was before accounts; with two or more users it is unowned and for admins only.
+	owner, err := pg.SoleUserID()
+	if err != nil {
+		log.Printf("[trigger] who owns the conversation for %s: %v", item.agentKey, err)
+		owner = nil
+	}
+	c, err := pg.CreateConversationOwned(owner, item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
 	if err != nil {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return
