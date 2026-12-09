@@ -31,8 +31,8 @@ These are the numbers the release is accepted on. Fill in the right-hand column.
 | Revocation reaches an open page | at most 25 seconds (a stream ends within the ping interval of 20 s plus the 2 s session recheck; ordinary requests fail within 2 s) | |
 | Concurrency cap, several users, setting never saved | on, limit 3: the fourth running task waits in the queue | |
 | Concurrency cap, one enabled user | off | |
-| Three-user workload, 6 iterations each | no 5xx, no leak, attribution correct, about 10 seconds under `-race` | |
-| Three-user workload, long run (150 iterations each) | the same, a few minutes | |
+| Three-user workload, 6 iterations each | no 5xx, no leak, attribution correct, about 4 seconds under `-race` | |
+| Three-user workload, long run (150 iterations each) | the same, about 80 seconds under `-race` | |
 
 Run the workload from a checkout on the release commit, with the test database of the
 repository's CI setup (`ARTEX_PG_DSN` pointing at a scratch PostgreSQL):

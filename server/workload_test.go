@@ -35,7 +35,7 @@ import (
 // admission and queue bookkeeping, and the audit trail.
 //
 // ARTEX_WORKLOAD_ITERATIONS sets the iterations per person (default 6, about
-// ten seconds under -race); ARTEX_WORKLOAD_LONG=1 runs 150.
+// four seconds under -race); ARTEX_WORKLOAD_LONG=1 runs 150.
 const (
 	workloadIterationsEnv = "ARTEX_WORKLOAD_ITERATIONS"
 	workloadLongEnv       = "ARTEX_WORKLOAD_LONG"
