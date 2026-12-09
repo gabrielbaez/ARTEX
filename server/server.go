@@ -2550,7 +2550,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonTaskScope, map[string]any{"task_id": taskID, "kind": ts.Kind, "value": ts.Value})
+	s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonTaskScope, taskScopeApprovedDetail(ts))
 	s.recordAction(t, by, "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
 	writeJSON(w, 200, ts)
 }

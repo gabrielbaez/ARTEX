@@ -228,3 +228,22 @@ func idDetail(key string, id int64) map[string]any {
 }
 
 func itoa(id int64) string { return strconv.FormatInt(id, 10) }
+
+// taskScopeApprovedDetail names what a task scope row approves: the task, the kind and
+// the kind's own target field. AddOperatorScope fills
+// Domain for domains, Net for an IP or CIDR, CompanyID for a company and Value only for
+// the rest, so the event reads whichever one the kind uses and outlives the row.
+func taskScopeApprovedDetail(ts db.TaskScope) map[string]any {
+	d := map[string]any{"task_id": ts.TaskID, "kind": ts.Kind}
+	switch {
+	case ts.CompanyID != nil:
+		d["company_id"] = *ts.CompanyID
+	case ts.Domain != "":
+		d["value"] = ts.Domain
+	case ts.Net != "":
+		d["value"] = ts.Net
+	default:
+		d["value"] = ts.Value
+	}
+	return d
+}
