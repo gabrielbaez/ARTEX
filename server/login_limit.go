@@ -14,9 +14,14 @@ import (
 
 // Login attempts are limited per client IP, and, with a higher ceiling, per
 // username (userLimit). The username limit stops a guesser who spreads one
-// account's attempts over many addresses, and costs the account's owner a wait
-// of at most loginMaxBlock if someone keeps failing on purpose; the state is in
-// memory, so a restart ends such a lockout (docs/OPS.md).
+// account's attempts over many addresses. It counts only failed password
+// checks, and a block it sets ends at the time it was set for: attempts made
+// during the block are refused and change nothing, so nobody can hold an
+// account blocked by knocking on it (wait, fail). Whoever can send a
+// ceiling's worth of wrong passwords again after each block still costs the
+// owner the password route, for at most loginMaxBlock at a time; single
+// sign-on and the host's break-glass recovery do not depend on it, and a
+// restart ends it (docs/OPS.md).
 const (
 	loginMaxAttempts     = 10               // attempts allowed per IP per window
 	loginUserMaxAttempts = 30               // attempts allowed per username per window
@@ -97,6 +102,64 @@ func (l *loginLimiter) allow(ip string) time.Duration {
 	}
 	e.attempts++
 	return 0
+}
+
+// wait is how long key is still blocked, 0 when it is not. It records and
+// changes nothing: an attempt made during a block, however many, neither
+// extends the block nor counts toward the next one. Used by the username
+// limiter, where only fail counts.
+func (l *loginLimiter) wait(key string) time.Duration {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := l.entries[key]; e != nil {
+		if d := e.blockedUntil.Sub(l.now()); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// fail records one failed password check for key. The ceiling's worth of
+// failures in one loginWindow blocks key for loginBaseBlock, or for twice the
+// last block when this one trips again before the entry has gone idle (up to
+// loginMaxBlock); the block ends at a fixed time. A failure that was already
+// in flight when a block started is not counted and does not move its end.
+func (l *loginLimiter) fail(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.sweep(now)
+	e := l.entries[key]
+	if e == nil {
+		if len(l.entries) >= loginMaxEntries {
+			l.evictOldest()
+		}
+		e = &loginEntry{windowStart: now}
+		l.entries[key] = e
+	}
+	if now.Before(e.blockedUntil) {
+		return
+	}
+	e.lastSeen = now
+	if now.Sub(e.windowStart) >= loginWindow {
+		e.attempts, e.windowStart = 0, now
+	}
+	if e.attempts++; e.attempts < cmp.Or(l.max, loginMaxAttempts) {
+		return
+	}
+	if e.block == 0 {
+		e.block = loginBaseBlock
+	} else {
+		e.block = min(2*e.block, loginMaxBlock)
+	}
+	e.blockedUntil = now.Add(e.block)
+	e.attempts, e.windowStart = 0, now
 }
 
 // reset forgets ip, after a successful login. A blocked IP never reaches the
