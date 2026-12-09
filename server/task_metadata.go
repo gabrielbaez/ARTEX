@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -74,7 +75,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.ClientIP = clientIP(r, s.trustedProxies)
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, patch)
+	task, gateChanged, err := s.m.UpdateTaskMetadataReport(taskID, patch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -82,6 +83,12 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if task == nil {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
+	}
+	// Only the call whose update flipped the gate records it: what the task had in memory
+	// before the call can be stale when two requests race.
+	if gateChanged {
+		numericID, _ := strconv.ParseInt(taskID, 10, 64)
+		s.auditTargetGate(r, *request.TargetGate, map[string]any{"task_id": numericID})
 	}
 	writeJSON(w, http.StatusOK, s.fullTaskDTO(task))
 }

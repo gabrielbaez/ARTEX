@@ -101,7 +101,9 @@ func (s *Server) interceptDecisionDetail(id int64) map[string]any {
 	if p, err := s.m.pg.GetInterceptPending(id); err == nil && p != nil {
 		detail["tool"] = p.ToolName
 		if p.TaskID != nil && *p.TaskID != "" {
-			detail["task_id"] = *p.TaskID
+			if n, err := strconv.ParseInt(*p.TaskID, 10, 64); err == nil {
+				detail["task_id"] = n
+			}
 		}
 		if p.ConversationID != nil {
 			detail["conversation_id"] = *p.ConversationID
@@ -129,6 +131,56 @@ func (s *Server) auditInterceptDecisionFromChat(id int64, allowed bool, chatUser
 	detail["via"] = via
 	s.audit(nil, db.AuditEvent{Event: auditEventDecisionIntercept, Outcome: db.AuditSuccess, Reason: reason,
 		ActorUsername: chatUser, Detail: detail})
+}
+
+// auditTargetGate records the target gate of a task or a conversation being switched on or
+// off. detail names which one.
+func (s *Server) auditTargetGate(r *http.Request, on bool, detail map[string]any) {
+	reason := auditReasonGateOff
+	if on {
+		reason = auditReasonGateOn
+	}
+	s.auditDecision(r, auditEventDecisionTargetGate, reason, detail)
+}
+
+// auditTaskCreated records the decisions a person took when creating the task: companies
+// they approved as scope, rules they gave it, and the target gate if they set it. A task
+// created with none of those writes nothing here.
+func (s *Server) auditTaskCreated(r *http.Request, taskID string, companyIDs []int64, rules []db.TaskInterceptRuleInput, gate *bool) {
+	id, _ := strconv.ParseInt(taskID, 10, 64)
+	if len(companyIDs) > 0 {
+		ids := companyIDs[:min(len(companyIDs), 20)]
+		s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonCompany, map[string]any{"task_id": id, "company_ids": ids, "count": len(companyIDs)})
+	}
+	for _, rule := range rules {
+		action := rule.Action
+		if action != "allow" {
+			action = "block"
+		}
+		s.auditDecision(r, auditEventDecisionRuleAdded, auditReasonTaskRule, map[string]any{"task_id": id, "action": action, "kind": rule.Kind})
+	}
+	if gate != nil {
+		s.auditTargetGate(r, *gate, map[string]any{"task_id": id})
+	}
+}
+
+// storedTaskName is the name a task has in the database, "" when it cannot be read: the
+// name snapshot a deletion event keeps.
+func (s *Server) storedTaskName(taskID int64) string {
+	var name string
+	if err := s.m.pg.QueryRow(`SELECT name FROM tasks WHERE id=$1`, taskID).Scan(&name); err != nil {
+		return ""
+	}
+	return name
+}
+
+// auditTaskDeleted records a deletion with the task's id and name, which outlive the task.
+func (s *Server) auditTaskDeleted(r *http.Request, taskID int64, name, reason string, detail map[string]any) {
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	detail["task_id"], detail["name"] = taskID, name
+	s.auditDecision(r, auditEventTaskDeleted, reason, detail)
 }
 
 // ruleChange is what an edit or an enable/disable did to a rule, as the event says it. The
@@ -176,3 +228,22 @@ func idDetail(key string, id int64) map[string]any {
 }
 
 func itoa(id int64) string { return strconv.FormatInt(id, 10) }
+
+// taskScopeApprovedDetail names what a task scope row approves: the task, the kind and
+// the kind's own target field. AddOperatorScope fills
+// Domain for domains, Net for an IP or CIDR, CompanyID for a company and Value only for
+// the rest, so the event reads whichever one the kind uses and outlives the row.
+func taskScopeApprovedDetail(ts db.TaskScope) map[string]any {
+	d := map[string]any{"task_id": ts.TaskID, "kind": ts.Kind}
+	switch {
+	case ts.CompanyID != nil:
+		d["company_id"] = *ts.CompanyID
+	case ts.Domain != "":
+		d["value"] = ts.Domain
+	case ts.Net != "":
+		d["value"] = ts.Net
+	default:
+		d["value"] = ts.Value
+	}
+	return d
+}

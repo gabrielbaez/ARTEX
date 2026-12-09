@@ -143,7 +143,7 @@ func (s *Server) createCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Operator API: the rules are an operator decision and may grant egress.
-	id, added, skipped, invalid, scopeErrs, err := cs.CreateCompanyWithScope(req.Name, req.Logo, req.Scope, "api", true)
+	id, added, skipped, invalid, scopeErrs, err := cs.WithActor(s.decisionUserID(r)).CreateCompanyWithScope(req.Name, req.Logo, req.Scope, "api", true)
 	if err != nil {
 		if errors.Is(err, db.ErrCompanyNameConflict) {
 			writeErr(w, http.StatusConflict, "Company name already exists")
@@ -156,6 +156,9 @@ func (s *Server) createCompany(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if added > 0 {
+		s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonCompany, map[string]any{"company_id": id, "added": added})
 	}
 	out := map[string]any{
 		"id":            id,
@@ -234,9 +237,9 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 	var mutationErr error
 	// Operator API: the rules are an operator decision and may grant egress.
 	if req.Reset {
-		added, invalid, errs, mutationErr = cs.UpdateScopeInputsChecked(id, req.Scope, req.Reason, true)
+		added, invalid, errs, mutationErr = cs.WithActor(s.decisionUserID(r)).UpdateScopeInputsChecked(id, req.Scope, req.Reason, true)
 	} else {
-		added, skipped, invalid, errs, mutationErr = cs.AddScopeInputsChecked(id, req.Scope, req.Reason, true)
+		added, skipped, invalid, errs, mutationErr = cs.WithActor(s.decisionUserID(r)).AddScopeInputsChecked(id, req.Scope, req.Reason, true)
 	}
 	if mutationErr != nil {
 		if errors.Is(mutationErr, db.ErrCompanyNotFound) {
@@ -250,6 +253,13 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusInternalServerError, mutationErr.Error())
 		return
+	}
+	// A reset removes the rules that were there; the rules it adds are approved by the caller.
+	if req.Reset {
+		s.auditDecision(r, auditEventDecisionScopeRevoked, auditReasonCompany, map[string]any{"company_id": id, "op": "reset"})
+	}
+	if added > 0 {
+		s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonCompany, map[string]any{"company_id": id, "added": added})
 	}
 	out := map[string]any{
 		"added":   added,
@@ -316,6 +326,7 @@ func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionScopeRevoked, auditReasonCompany, map[string]any{"company_id": id, "op": "delete_company"})
 	writeJSON(w, 200, map[string]any{"deleted": 1, "assets_deleted": assetsDeleted})
 }
 

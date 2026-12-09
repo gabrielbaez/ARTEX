@@ -256,6 +256,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	if !s.requireTaskDeleter(w, r, creator) {
 		return
 	}
+	// The name is read before the task goes: the deletion event keeps it.
+	numericID, _ := strconv.ParseInt(id, 10, 64)
+	taskName := s.storedTaskName(numericID)
 	// On the task's own history: it is gone with the task when the delete succeeds,
 	// and stays to show who asked when the delete is refused (running agents).
 	if task, ok := s.m.Task(id); ok {
@@ -310,6 +313,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			delete(s.taskAgents, id)
 			s.taskAgentMu.Unlock()
 			deleted = true
+			s.auditTaskDeleted(r, numericID, taskName, auditReasonTaskDeleted, deleteOptionsDetail(opts))
 			writeCommittedTaskDelete(w, result, err)
 			return
 		}
@@ -324,7 +328,16 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	delete(s.taskAgents, id)
 	s.taskAgentMu.Unlock()
 	deleted = true
+	s.auditTaskDeleted(r, numericID, taskName, auditReasonTaskDeleted, deleteOptionsDetail(opts))
 	writeJSON(w, 200, result)
+}
+
+// deleteOptionsDetail says what else the deletion took with it.
+func deleteOptionsDetail(o DeleteTaskOptions) map[string]any {
+	return map[string]any{
+		"delete_assets": o.DeleteAssets, "delete_traffic": o.DeleteTraffic, "delete_files": o.DeleteFiles,
+		"delete_findings": o.DeleteFindings, "delete_llm_records": o.DeleteLLMRecords,
+	}
 }
 
 func writeCommittedTaskDelete(w http.ResponseWriter, result DeleteTaskResult, err error) {

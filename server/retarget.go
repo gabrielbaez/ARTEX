@@ -26,7 +26,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 	if err != nil {
 		return nil, 0, err
 	}
-	res, err := s.m.pg.RetargetTask(ctx, idNum, oldHost, newBaseURL)
+	res, err := s.m.pg.RetargetTaskAs(ctx, idNum, oldHost, newBaseURL, actorFromContext(ctx).userIDPtr())
 	if err != nil {
 		return nil, 0, err
 	}
@@ -114,6 +114,7 @@ func (s *Server) retargetTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonTaskScope, map[string]any{"task_id": id, "op": "retarget", "host": res.NewHost})
 	writeJSON(w, 200, map[string]any{
 		"task_id":       id,
 		"old_host":      res.OldHost,

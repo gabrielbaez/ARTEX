@@ -2157,6 +2157,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
 	s.recordAction(t, by, "create", "Task created", map[string]any{"created_via": db.TaskCreatedViaUser})
+	s.auditTaskCreated(r, t.ID, req.CompanyIDs, interceptRules, req.TargetGate)
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent, by)
@@ -2544,11 +2545,12 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	ts, err := as.WithActor(s.decisionUserID(r)).AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.auditDecision(r, auditEventDecisionScopeApproved, auditReasonTaskScope, taskScopeApprovedDetail(ts))
 	s.recordAction(t, by, "scope_add", fmt.Sprintf("Scope added: %s %s", body.Kind, body.Value), map[string]any{"kind": body.Kind})
 	writeJSON(w, 200, ts)
 }
@@ -2583,6 +2585,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.auditDecision(r, auditEventDecisionScopeRevoked, auditReasonTaskScope, map[string]any{"task_id": taskID, "scope_id": scopeID})
 	s.recordAction(t, by, "scope_delete", fmt.Sprintf("Scope row #%d removed", scopeID), map[string]any{"scope_id": scopeID})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

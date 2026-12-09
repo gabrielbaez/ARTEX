@@ -89,6 +89,12 @@ func hostLabelByte(c byte) bool {
 // task_constraints, and task_scope from oldHost to newBaseURL in a single
 // transaction (no schema migration).
 func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL string) (*RetargetResult, error) {
+	return d.RetargetTaskAs(ctx, taskID, oldHost, newBaseURL, nil)
+}
+
+// RetargetTaskAs is RetargetTask that also records the user who approved the new host as
+// task scope (approved_by_user_id; nil when no signed-in user did).
+func (d *DB) RetargetTaskAs(ctx context.Context, taskID int64, oldHost, newBaseURL string, approvedBy *int64) (*RetargetResult, error) {
 	u, err := url.Parse(strings.TrimSpace(newBaseURL))
 	if err != nil || u.Hostname() == "" {
 		return nil, fmt.Errorf("invalid new base URL %q", newBaseURL)
@@ -203,10 +209,11 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		res.ScopesUpdated += int(n)
 	}
 	if _, err := tx.ExecContext(ctx, `
-INSERT INTO task_scope(task_id, kind, domain, source, reason, expanded, approved_by_operator)
-VALUES ($1, 'subdomain', $2, 'manual', 'retargeted to new instance', FALSE, TRUE)
+INSERT INTO task_scope(task_id, kind, domain, source, reason, expanded, approved_by_operator, approved_by_user_id)
+VALUES ($1, 'subdomain', $2, 'manual', 'retargeted to new instance', FALSE, TRUE, $3)
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
-DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`, taskID, newH); err != nil {
+DO UPDATE SET approved_by_user_id = CASE WHEN task_scope.approved_by_operator THEN task_scope.approved_by_user_id ELSE EXCLUDED.approved_by_user_id END,
+              approved_by_operator = TRUE, source = 'manual', expanded = FALSE`, taskID, newH, approvedBy); err != nil {
 		return nil, err
 	}
 	res.ScopesUpdated++
