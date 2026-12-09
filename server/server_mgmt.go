@@ -241,6 +241,17 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid task id")
 		return
 	}
+	// Only the creator or an admin deletes a task, judged by the stored row when
+	// the task is not loaded: an unknown task is a 404 and an unreadable store a
+	// 503, and neither lets the delete through.
+	creator, err := s.taskCreatorForDelete(id)
+	if err != nil {
+		writeDeleteLookupError(w, err)
+		return
+	}
+	if !s.requireTaskDeleter(w, r, creator) {
+		return
+	}
 	var opts DeleteTaskOptions
 	if err := decode(w, r, &opts); err != nil && err != io.EOF {
 		writeErr(w, 400, "invalid JSON: "+err.Error())
