@@ -381,6 +381,8 @@ var archiveDefaults = map[string]map[string]string{
 	"side_question_sessions": {"memory": `{}`},
 	"side_question_requests": {"context_info": `{}`},
 	"findings":               {"report_state": `"none"`},
+	// An archive from before activity had actors holds legacy rows.
+	"activity": {"actor_kind": `"legacy"`},
 }
 
 // fillArchiveDefaults restores the default of a column an older archive
@@ -404,10 +406,65 @@ func fillArchiveDefaults(table string, raw json.RawMessage) (json.RawMessage, er
 	return json.Marshal(rows)
 }
 
+// dropMissingActors clears actor_user_id on archived activity rows whose user was
+// deleted since the archive was made, so the restore does not break on the user
+// reference. The row stays human and keeps actor_name.
+func dropMissingActors(tx *sql.Tx, raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, row := range rows {
+		var id int64
+		if json.Unmarshal(row["actor_user_id"], &id) == nil && id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return raw, nil
+	}
+	existing, err := tx.Query(`SELECT id FROM users WHERE id = ANY($1::bigint[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer existing.Close()
+	for existing.Next() {
+		var id int64
+		if err := existing.Scan(&id); err != nil {
+			return nil, err
+		}
+		delete(seen, id)
+	}
+	if err := existing.Err(); err != nil {
+		return nil, err
+	}
+	if len(seen) == 0 {
+		return raw, nil
+	}
+	for _, row := range rows {
+		var id int64
+		if json.Unmarshal(row["actor_user_id"], &id) == nil && seen[id] {
+			row["actor_user_id"] = json.RawMessage("null")
+		}
+	}
+	return json.Marshal(rows)
+}
+
 func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	raw, err := fillArchiveDefaults(table, raw)
 	if err != nil {
 		return err
+	}
+	if table == "activity" {
+		if raw, err = dropMissingActors(tx, raw); err != nil {
+			return err
+		}
 	}
 	allowed := map[string]bool{
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,

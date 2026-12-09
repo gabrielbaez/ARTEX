@@ -543,9 +543,14 @@ func TestFillArchiveDefaults(t *testing.T) {
 		t.Fatalf("side memory default missing: %s err=%v", out, err)
 	}
 	in := json.RawMessage(`[{"id":1}]`)
-	out, err = fillArchiveDefaults("activity", in)
+	out, err = fillArchiveDefaults("exploration_nodes", in)
 	if err != nil || string(out) != string(in) {
-		t.Fatalf("activity changed: %s err=%v", out, err)
+		t.Fatalf("exploration_nodes changed: %s err=%v", out, err)
+	}
+	// Activity from before the actor columns is legacy; a row that has a kind keeps it.
+	out, err = fillArchiveDefaults("activity", json.RawMessage(`[{"id":1},{"id":2,"actor_kind":"human"}]`))
+	if err != nil || !strings.Contains(string(out), `{"actor_kind":"legacy","id":1}`) || !strings.Contains(string(out), `"actor_kind":"human"`) {
+		t.Fatalf("activity default missing or wrong: %s err=%v", out, err)
 	}
 }
 
@@ -668,22 +673,25 @@ func TestUserBriefsOneQuery(t *testing.T) {
 	}
 }
 
-// restoreAttribution archives and restores the task with the given tasks-row
-// edit applied to the snapshot, and returns the stub-side result.
-func restoreAttribution(t *testing.T, d *DB, taskID int64, editRow func(map[string]any)) {
+// restoreAttribution archives and restores the task with editRow applied to every
+// row of the snapshot's table (nil = untouched). editRow also runs after the
+// snapshot is taken and before the restore, so it can change the live stub too.
+func restoreAttribution(t *testing.T, d *DB, taskID int64, table string, editRow func(map[string]any)) {
 	t.Helper()
 	archiveID, snapshot, llmRecords := archiveTargetTask(t, d, taskID)
 	var rows []map[string]any
-	if err := json.Unmarshal(snapshot.Tables["tasks"], &rows); err != nil || len(rows) != 1 {
-		t.Fatalf("snapshot tasks table = %s, %v", snapshot.Tables["tasks"], err)
+	if err := json.Unmarshal(snapshot.Tables[table], &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("snapshot %s table = %s, %v", table, snapshot.Tables[table], err)
 	}
 	if editRow != nil {
-		editRow(rows[0])
+		for _, row := range rows {
+			editRow(row)
+		}
 		raw, err := json.Marshal(rows)
 		if err != nil {
 			t.Fatal(err)
 		}
-		snapshot.Tables["tasks"] = raw
+		snapshot.Tables[table] = raw
 	}
 	if _, err := d.QueueTaskArchiveRestore(archiveID); err != nil {
 		t.Fatal(err)
@@ -711,7 +719,7 @@ func TestArchiveRoundTripKeepsAttribution(t *testing.T) {
 	}
 	// Edit the stub after the snapshot is taken: the restore must put back what the
 	// archive held, not what the stub holds.
-	restoreAttribution(t, d, task.ID, func(map[string]any) {
+	restoreAttribution(t, d, task.ID, "tasks", func(map[string]any) {
 		if _, err := d.Exec(`UPDATE tasks SET created_by_user_id=NULL, created_via='legacy', last_started_by_user_id=NULL, last_started_at=NULL WHERE id=$1`, task.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -728,7 +736,7 @@ func TestArchiveWithoutAttributionKeepsTheRow(t *testing.T) {
 	d := openTargetDB(t)
 	creator := attributionUser(t, d, "old-creator")
 	task := targetTask(t, d, TaskCreateOptions{CreatedByUserID: &creator, CreatedVia: TaskCreatedViaUser})
-	restoreAttribution(t, d, task.ID, func(row map[string]any) {
+	restoreAttribution(t, d, task.ID, "tasks", func(row map[string]any) {
 		for _, k := range []string{"created_by_user_id", "created_via", "last_started_by_user_id", "last_started_at"} {
 			delete(row, k)
 		}
@@ -746,12 +754,72 @@ func TestArchiveRestoreDropsDeletedUsers(t *testing.T) {
 	if _, err := d.Exec(`UPDATE tasks SET last_started_by_user_id=$2, last_started_at=now() WHERE id=$1`, task.ID, starter); err != nil {
 		t.Fatal(err)
 	}
-	restoreAttribution(t, d, task.ID, func(map[string]any) {
+	restoreAttribution(t, d, task.ID, "tasks", func(map[string]any) {
 		if _, err := d.Exec(`DELETE FROM users WHERE id=$1`, starter); err != nil {
 			t.Fatal(err)
 		}
 	})
 	if c, via, s, _ := attributionOf(t, d, task.ID); !eqID(c, creator) || via != TaskCreatedViaUser || s != nil {
 		t.Fatalf("restore after a user was deleted = creator %v via %q starter %v; want the creator kept and no starter", c, via, s)
+	}
+}
+
+func activityActor(t *testing.T, d *DB, id int64) (userID *int64, name *string, kind string) {
+	t.Helper()
+	if err := d.QueryRow(`SELECT actor_user_id, actor_name, actor_kind FROM activity WHERE id=$1`, id).Scan(&userID, &name, &kind); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+// A human activity row keeps its actor through the archive. If the user was deleted
+// meanwhile the restore clears the id (not a dangling reference) and keeps the name.
+func TestArchiveRoundTripKeepsActivityActors(t *testing.T) {
+	d := openTargetDB(t)
+	kept, gone := attributionUser(t, d, "act-kept"), attributionUser(t, d, "act-gone")
+	task := targetTask(t, d, TaskCreateOptions{})
+	store := d.Exploration(task.ExplorationID)
+	mk := func(who *int64, name string) int64 {
+		id, err := store.AppendActivity(Activity{Worker: "system", Kind: "task_action", Summary: "paused", ActorUserID: who, ActorName: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	keptRow, goneRow, autoRow := mk(&kept, "Kept"), mk(&gone, "Gone"), mk(nil, "")
+	if _, _, kind := activityActor(t, d, autoRow); kind != ActorKindAutomated {
+		t.Fatalf("a row with no actor is %q, want automated", kind)
+	}
+	restoreAttribution(t, d, task.ID, "activity", func(map[string]any) {
+		if _, err := d.Exec(`DELETE FROM users WHERE id=$1`, gone); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if u, n, kind := activityActor(t, d, keptRow); !eqID(u, kept) || n == nil || *n != "Kept" || kind != ActorKindHuman {
+		t.Fatalf("kept row = %v %v %q, want human with its user and name", u, n, kind)
+	}
+	if u, n, kind := activityActor(t, d, goneRow); u != nil || n == nil || *n != "Gone" || kind != ActorKindHuman {
+		t.Fatalf("row of a deleted user = %v %v %q, want human, no id, the name kept", u, n, kind)
+	}
+	if u, _, kind := activityActor(t, d, autoRow); u != nil || kind != ActorKindAutomated {
+		t.Fatalf("automated row = %v %q after the round trip", u, kind)
+	}
+}
+
+// An archive from before the actor columns restores its activity as legacy.
+func TestArchiveWithoutActivityActorsRestoresAsLegacy(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	id, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Worker: "worker", Kind: "text", Summary: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreAttribution(t, d, task.ID, "activity", func(row map[string]any) {
+		for _, k := range []string{"actor_user_id", "actor_name", "actor_kind"} {
+			delete(row, k)
+		}
+	})
+	if u, n, kind := activityActor(t, d, id); u != nil || n != nil || kind != ActorKindLegacy {
+		t.Fatalf("restored pre-actor row = %v %v %q, want legacy", u, n, kind)
 	}
 }
