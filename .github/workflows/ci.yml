@@ -226,6 +226,7 @@ jobs:
       - run: npm run test:traffic-stream
       - run: npm run test:sse
       - run: npm run test:auth
+      - run: npm run test:csp
       - run: npm run test:tamper-hooks
       - run: npm run test:i18n
       - run: npm run test:navigation
