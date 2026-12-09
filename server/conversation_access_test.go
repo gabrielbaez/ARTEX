@@ -1,8 +1,12 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -403,14 +408,14 @@ func TestChatDeleteAndStopAreAuditedAndGuarded(t *testing.T) {
 		t.Fatalf("an admin deletes it: %d %s", code, body)
 	}
 	events := auditChatEvents(t, e, "chat.deleted", c.ID)
-	if len(events) != 1 || events[0].Reason != "admin" || events[0].Detail["title"] != c.Title || events[0].ActorUserID == nil || *events[0].ActorUserID != e.adminUser.ID {
+	if len(events) != 1 || events[0].Reason != auditReasonChatAdmin || events[0].Detail["title"] != c.Title || events[0].ActorUserID == nil || *events[0].ActorUserID != e.adminUser.ID {
 		t.Errorf("chat.deleted = %+v, want one by the admin with the title", events)
 	}
 	own := e.chat(e.alice)
 	if code, _ := e.do("DELETE", fmt.Sprintf("/api/conversations/%d", own.ID), "", e.aliceTok); code != 200 {
 		t.Fatalf("the owner deletes it: %d", code)
 	}
-	if ev := auditChatEvents(t, e, "chat.deleted", own.ID); len(ev) != 1 || ev[0].Reason != "owner" {
+	if ev := auditChatEvents(t, e, "chat.deleted", own.ID); len(ev) != 1 || ev[0].Reason != auditReasonChatOwner {
 		t.Errorf("chat.deleted of the owner's delete = %+v", ev)
 	}
 
@@ -438,7 +443,7 @@ func TestChatDeleteAndStopAreAuditedAndGuarded(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the run was not cancelled")
 	}
-	if ev := auditChatEvents(t, e, "chat.stopped", run.ID); len(ev) != 1 || ev[0].Reason != "admin" {
+	if ev := auditChatEvents(t, e, "chat.stopped", run.ID); len(ev) != 1 || ev[0].Reason != auditReasonChatAdmin {
 		t.Errorf("chat.stopped = %+v, want one by the admin", ev)
 	}
 }
@@ -498,4 +503,124 @@ func TestChatBatchDeleteIsPerItem(t *testing.T) {
 	if n := len(auditChatEvents(t, e, "chat.deleted", foreign.ID)); n != 1 {
 		t.Errorf("%d chat.deleted events for the admin's batch delete, want 1", n)
 	}
+}
+
+// A chat's directory has one spelling. Any other (a sign, leading zeros, another case, a trailing
+// dot) is not a chat directory, so two names never reach the same chat.
+func TestParseChatDir(t *testing.T) {
+	for name, want := range map[string]int64{"conv-1": 1, "conv-42": 42, "conv-999999999999999999": 999999999999999999} {
+		if got, ok := parseChatDir(name); !ok || got != want {
+			t.Errorf("parseChatDir(%q) = %d, %v; want %d", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"", "conv-", "conv-0", "conv-007", "conv--1", "conv-+1", "CONV-7", "conv-7.", "conv-7 ", "conv-1000000000000000000", "xconv-7", "conv-7/x", "retest-7", "task-7"} {
+		if got, ok := parseChatDir(name); ok {
+			t.Errorf("parseChatDir(%q) = %d, true; want false", name, got)
+		}
+	}
+}
+
+// The key of chat_view_marks is the session of a person who signed in the real way: an admin who
+// signs in with a password and reads someone else's chat is let through (not 503), and the mark
+// belongs to the session row that sign-in made. Otherwise every admin read would fail.
+func TestChatViewedUsesTheSessionOfARealSignIn(t *testing.T) {
+	s, login := sessionTestServer(t)
+	s.engine = NewEngine(s.m)
+	s.chatBusy = map[string]bool{}
+	s.chatCancel = map[string]context.CancelCauseFunc{}
+	token := login()
+	owner, _ := gateUser(t, s, "login-owner", db.RoleOperator)
+	c, err := s.m.pg.CreateConversationOwned(&owner.ID, "mainagent", "someone else's", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+
+	r := httptest.NewRequest("GET", fmt.Sprintf("/api/conversations/%d/messages", c.ID), nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.RemoteAddr = "192.0.2.7:1234"
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("an admin who signed in with a password reads the chat: %d %s", w.Code, w.Body.String())
+	}
+	var marks int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM chat_view_marks m
+JOIN user_sessions us ON us.id = m.session_id JOIN users u ON u.id = us.user_id
+WHERE m.conversation_id = $1 AND u.username = 'ARTEX' AND us.revoked_at IS NULL`, c.ID).Scan(&marks); err != nil {
+		t.Fatal(err)
+	}
+	if marks != 1 {
+		t.Errorf("%d marks belong to the sign-in's session, want 1", marks)
+	}
+	events, err := s.m.pg.ListAudit(0, db.AuditListMax, auditEventChatViewed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range events {
+		if id, _ := ev.Detail["conversation_id"].(float64); int64(id) == c.ID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d chat.viewed events, want 1", n)
+	}
+}
+
+// On a single-user install the chat a trigger starts is that user's, as it was before accounts.
+// A database of its own holds just the seeded ARTEX account. (The same trigger on a database with
+// several users leaves the chat unowned: TestTriggerChatOnAMultiUserInstallIsUnowned.)
+func TestTriggerChatOnASingleUserInstallBelongsToTheUser(t *testing.T) {
+	base, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	u, err := url.Parse(base)
+	if err != nil || strings.Trim(u.Path, "/") == "" {
+		t.Skip("DSN has no database name")
+	}
+	name := strings.TrimPrefix(u.Path, "/") + "_sole_user_trigger"
+	admin := *u
+	admin.Path = "/postgres"
+	conn, err := sql.Open("pgx", admin.String())
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	drop := func() { _, _ = conn.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`) }
+	drop()
+	t.Cleanup(func() { drop(); conn.Close() })
+	u.Path = "/" + name
+	t.Setenv("ARTEX_PG_DSN", u.String())
+
+	g := newGateServer(t)
+	sole, err := g.m.pg.SoleUserID()
+	if err != nil || sole == nil {
+		t.Fatalf("SoleUserID = %v, %v; a new database holds one user", sole, err)
+	}
+	g.s.cfgMu.Lock()
+	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
+	g.s.cfgMu.Unlock()
+	key := fmt.Sprintf("owner-trigger-%d", time.Now().UnixNano())
+	g.s.StartTriggeredRun(key, "trigger", "event body", 0, false, "desc", "goal")
+	g.s.queueMu.Lock()
+	item := g.s.nextTriggerRun(key, triggerBehavior{runMode: "serial", mergeMode: "none"})
+	delete(g.s.triggerQ, key)
+	delete(g.s.triggerCfg, key)
+	g.s.queueMu.Unlock()
+	item.title = key
+	g.s.runTriggeredRun(item)
+	convs, err := g.m.pg.ListConversations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range convs {
+		if c.Title == key {
+			if c.CreatedByUserID == nil || *c.CreatedByUserID != *sole {
+				t.Errorf("the trigger chat's owner = %v; want the only user %d", c.CreatedByUserID, *sole)
+			}
+			return
+		}
+	}
+	t.Fatal("the trigger created no conversation")
 }
