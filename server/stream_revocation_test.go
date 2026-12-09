@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sidequestion"
 )
 
 // Revocation latency (epic H2): once a session is revoked (logout, an admin's
@@ -113,7 +114,13 @@ func TestStreamsEndAfterRevocation(t *testing.T) {
 		{"side question events", func(u *db.User, tok string) string {
 			// The question stays running (the provider waits), so only the
 			// session check can end the stream.
-			p, path := f.conversation(t)
+			// Chats are private: the person whose stream it is owns the chat.
+			c, err := pg.CreateConversationOwned(&u.ID, "mainagent", "side HTTP", nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = pg.DeleteConversation(c.ID) })
+			p, path := sidequestion.Parent{ConversationID: c.ID}, fmt.Sprintf("/api/conversations/%d/side-questions", c.ID)
 			f.checkpoint(t, p)
 			resp := do("POST", path, tok, `{"question":"q","client_request_id":"rev"}`)
 			body, _ := io.ReadAll(resp.Body)

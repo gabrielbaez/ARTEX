@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // Cascade retention (epic H3): deleting a task, deleting a chat that has
@@ -27,8 +29,10 @@ func TestDecisionEvidenceSurvivesDeletes(t *testing.T) {
 	taskDecided, taskOpen := e.pending(task.ID, "Bash", input), e.pending(task.ID, "Bash", input)
 	e.reached("decide on the task", "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", taskDecided), `{"decision":"allowed"}`, e.approverTok, 200)
 
-	// A chat with the same: one decided by the approver, one open.
-	conv, err := pg.CreateConversation("mainagent", "retention chat", nil)
+	// A chat of a third person with the same: one approval decided by the
+	// approver, one open. The admin deletes it (an admin may delete any chat).
+	chatOwner := roleUser(t, pg, "retention-chat-owner", db.RoleOperator)
+	conv, err := pg.CreateConversationOwned(&chatOwner.ID, "mainagent", "retention chat", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +125,18 @@ func TestDecisionEvidenceSurvivesDeletes(t *testing.T) {
 	if got := countEvents(afterDeletes, "task.deleted"); got != 1 {
 		t.Fatalf("%d task.deleted events, want 1", got)
 	}
+	if got := countEvents(afterDeletes, "chat.deleted"); got != 1 {
+		t.Fatalf("%d chat.deleted events, want 1", got)
+	}
+	// A request made in a chat still says so after the chat is gone: its
+	// transcript fields stay the admins', not the approvers'.
+	for name, want := range map[string]map[int64]bool{"chat": {chatDecided: true, chatOpen: true}, "task": {taskDecided: false, taskOpen: false}} {
+		for id, from := range want {
+			if got, err := pg.InterceptFromChat(id); err != nil || got != from {
+				t.Errorf("%s approval %d: from_chat = %v (%v), want %v", name, id, got, err, from)
+			}
+		}
+	}
 	sameEvents("after deleting the task and the chat", before)
 	var scopeEvent bool
 	for _, ev := range e.events("decision.scope_approved") {
@@ -149,7 +165,7 @@ func TestDecisionEvidenceSurvivesDeletes(t *testing.T) {
 		t.Fatalf("deleting the users: %v", err)
 	}
 	sameEvents("after deleting the users", afterDeletes, e.approver.ID, e.admin.ID)
-	for _, ev := range []string{"decision.scope_approved", "decision.intercept", "task.deleted"} {
+	for _, ev := range []string{"decision.scope_approved", "decision.intercept", "task.deleted", "chat.deleted"} {
 		for id, s := range audit() {
 			if s.event == ev && (s.actorID != nil || s.actor == "") {
 				t.Errorf("event %d (%s): actor reference %v, name %q; want NULL and the written name", id, ev, s.actorID, s.actor)
