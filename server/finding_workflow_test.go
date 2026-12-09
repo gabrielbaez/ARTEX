@@ -65,7 +65,7 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 		t.Fatal("switch was not persisted")
 	}
 	f, _ := pg.GetFinding(initial.FindingID)
-	task := s.m.ResolveTask(fmt.Sprint(*f.TaskID))
+	task, _ := s.m.Task(fmt.Sprint(*f.TaskID))
 	refs := []db.TrafficRef{{TrafficID: "handoff-baseline", Role: "baseline", Note: "normal response"}, {TrafficID: "handoff-proof", Role: "proof", Note: "proves the finding"}, {TrafficID: "handoff-verification", Role: "verification", Note: "binary verification"}}
 	// Real cross-task Auto hint handler -> persisted graph -> Planner tool.
 	hintResult := workflowCall(t, ctx, s.toolAddHint(), map[string]any{"task_id": task.ID, "hints": []any{map[string]any{"text": "Report the confirmed local finding with its verified evidence", "traffic_refs": refs}}}, false)

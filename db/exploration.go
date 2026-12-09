@@ -133,6 +133,8 @@ type Activity struct {
 	CacheWriteTokens *int  `json:"cache_write_tokens,omitempty"`
 	SourceTaskID     int64 `json:"source_task_id,omitempty"`
 	Inherited        bool  `json:"inherited,omitempty"`
+	// TaskID is set only by ActivityRecentAll (the global feed); per-task reads leave it 0.
+	TaskID int64 `json:"task_id,omitempty"`
 	// MainSeg is the main-agent conversation segment (nil for non-mainagent rows;
 	// nil/0 == the original session). Lets the UI route a mainagent row to its segment.
 	MainSeg *int `json:"main_seg,omitempty"`
@@ -1859,6 +1861,33 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, 
 		out = append(out, a)
 	}
 	return out, cursor, rows.Err()
+}
+
+// ActivityRecentAll returns the newest activity rows across every live task,
+// newest first, each with the id of the task it belongs to. It is the global
+// feed the dashboard shows when no task is named; id is a global sequence, so
+// it orders rows from different tasks.
+func (d *DB) ActivityRecentAll(limit int) ([]Activity, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 30
+	}
+	rows, err := d.Query(`SELECT a.id, t.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''), a.metadata, a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens, a.main_seg
+FROM activity a JOIN tasks t ON t.exploration_id = a.exploration_id AND t.deleted_at IS NULL
+ORDER BY a.id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.ID, &a.TaskID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
+			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ActivityContainingEvidence returns the newest activity recorded for nodeID

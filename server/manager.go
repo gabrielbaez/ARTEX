@@ -292,7 +292,6 @@ type Manager struct {
 	taskStateMu sync.Mutex
 	mu          sync.RWMutex
 	tasks       map[string]*Task
-	active      string
 	trafficOn   bool // traffic capture switch (off by default; settings.traffic_capture)
 	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
@@ -1288,7 +1287,6 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
 	m.mu.Lock()
 	m.tasks[t.ID] = t
-	m.active = t.ID
 	m.mu.Unlock()
 	return t, nil
 }
@@ -1487,17 +1485,6 @@ func (m *Manager) LoadExisting() []*Task {
 		t := m.taskFromPG(pt)
 		m.tasks[id] = t
 		loaded = append(loaded, t)
-	}
-	if m.active == "" {
-		var newest *Task
-		for _, t := range m.tasks {
-			if newest == nil || t.CreatedAt > newest.CreatedAt {
-				newest = t
-			}
-		}
-		if newest != nil {
-			m.active = newest.ID
-		}
 	}
 	if len(loaded) > 0 {
 		log.Printf("[manager] reloaded %d task(s) from PG", len(loaded))
@@ -1968,13 +1955,6 @@ func (m *Manager) forgetTask(id string, numericID int64) {
 			state.SourceTaskIDs = kept
 		})
 	}
-	if m.active == id {
-		m.active = ""
-		for _, t := range m.tasks {
-			m.active = t.ID
-			break
-		}
-	}
 	m.mu.Unlock()
 }
 
@@ -2226,35 +2206,6 @@ func (m *Manager) Task(id string) (*Task, bool) {
 	defer m.mu.RUnlock()
 	t, ok := m.tasks[id]
 	return t, ok
-}
-
-// ActiveTask returns the currently active task (or nil).
-func (m *Manager) ActiveTask() *Task {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.active == "" {
-		return nil
-	}
-	return m.tasks[m.active]
-}
-
-// SetActive switches the active task. Returns false if the id is unknown.
-func (m *Manager) SetActive(id string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.tasks[id]; !ok {
-		return false
-	}
-	m.active = id
-	return true
-}
-
-func (m *Manager) ResolveTask(id string) *Task {
-	if id == "" || id == "active" {
-		return m.ActiveTask()
-	}
-	t, _ := m.Task(id)
-	return t
 }
 
 func (m *Manager) List() []*Task {

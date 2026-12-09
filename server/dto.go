@@ -537,6 +537,7 @@ type ActivityDTO struct {
 	Detail       string          `json:"detail,omitempty"`
 	Metadata     json.RawMessage `json:"metadata,omitempty"`
 	SourceTaskID string          `json:"source_task_id,omitempty"`
+	TaskID       string          `json:"task_id,omitempty"` // global feed only
 	Inherited    bool            `json:"inherited,omitempty"`
 	MainSeg      *int            `json:"main_seg,omitempty"` // main-agent conversation segment (nil for non-mainagent rows)
 	// token usage (set only on kind='result'); used for per-session token totals.
@@ -573,6 +574,9 @@ func activityDTO(a db.Activity) ActivityDTO {
 		d.SourceTaskID = i64s(a.SourceTaskID)
 	}
 	d.Inherited = a.Inherited
+	if a.TaskID > 0 {
+		d.TaskID = i64s(a.TaskID)
+	}
 	return d
 }
 

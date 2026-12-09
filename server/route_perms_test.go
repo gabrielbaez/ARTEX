@@ -165,6 +165,9 @@ func TestRoutePermissionsMatchReviewedLists(t *testing.T) {
 	got := map[perm.Perm][]string{}
 	for pattern, p := range s.apiRoutes().perms {
 		got[p] = append(got[p], pattern)
+		if strings.HasSuffix(pattern, " /api/active") {
+			t.Errorf("%s is registered: there is no server-side active task any more", pattern)
+		}
 		if _, path, _ := strings.Cut(pattern, " "); strings.HasPrefix(path, "/api/admin/") && p != perm.Admin {
 			t.Errorf("%s is under /api/admin/ and has permission %v, want admin", pattern, p)
 		}

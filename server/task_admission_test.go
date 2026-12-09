@@ -675,7 +675,14 @@ func TestTaskLLMResolutionReportsDatabaseFailure(t *testing.T) {
 
 func TestTokenStatsWithoutTaskReturnsStableShape(t *testing.T) {
 	s := &Server{m: &Manager{tasks: map[string]*Task{}}}
-	req := httptest.NewRequest(http.MethodGet, "/api/exploration/tokens?task=missing", nil)
+	// A task that does not exist is a 404 now; only a request that names no task
+	// gets the global total.
+	missing := httptest.NewRecorder()
+	s.tokenStats(missing, httptest.NewRequest(http.MethodGet, "/api/exploration/tokens?task=missing", nil))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("unknown task: status=%d body=%s", missing.Code, missing.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/exploration/tokens", nil)
 	rec := httptest.NewRecorder()
 	s.tokenStats(rec, req)
 	if rec.Code != http.StatusOK {
