@@ -31,8 +31,41 @@ func clearConcurrencySetting(t *testing.T, m *Manager) {
 	})
 }
 
-// With one enabled user nothing changes (no cap). With more than one the cap is
-// on at 3, unless an admin saved a switch (which always wins) or a limit.
+// onlyPeopleIn disables every enabled user that is not break-glass, so the
+// test starts from a known count (the shared database keeps users other tests
+// made), and enables them again when the test ends.
+func onlyPeopleIn(t *testing.T, m *Manager) {
+	t.Helper()
+	rows, err := m.pg.Query(`UPDATE users SET disabled_at=now() WHERE disabled_at IS NULL AND NOT is_break_glass RETURNING id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	t.Cleanup(func() {
+		for _, id := range ids {
+			_, _ = m.pg.EnableUser(id)
+		}
+	})
+	if n, err := m.pg.CountEnabledUsers(); err != nil || n != 0 {
+		t.Fatalf("setup: %d enabled people, %v; want 0", n, err)
+	}
+}
+
+// With one enabled person nothing changes (no cap), however many break-glass
+// accounts there are. With two the cap is on at 3, unless an admin saved a
+// switch (which always wins) or a limit. The count is of a known set, so each
+// step is checked on every run.
 func TestConcurrencyDefaultFollowsEnabledUsers(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -40,19 +73,18 @@ func TestConcurrencyDefaultFollowsEnabledUsers(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	clearConcurrencySetting(t, m)
+	onlyPeopleIn(t, m)
 
-	n, err := m.pg.CountEnabledUsers()
-	if err != nil {
-		t.Fatal(err)
+	if on, limit := m.ConcurrencyLimit(); on || limit != 0 {
+		t.Fatalf("nobody but ARTEX: cap = %v/%d, want off", on, limit)
 	}
-	if n < 2 {
-		if on, limit := m.ConcurrencyLimit(); on || limit != 0 {
-			t.Fatalf("one enabled user: cap = %v/%d, want off", on, limit)
-		}
+	roleUser(t, m.pg, "first-user", db.RoleOperator)
+	if on, limit := m.ConcurrencyLimit(); on || limit != 0 {
+		t.Fatalf("one person and ARTEX: cap = %v/%d, want off", on, limit)
 	}
 	extra := roleUser(t, m.pg, "second-user", db.RoleOperator)
 	if on, limit := m.ConcurrencyLimit(); !on || limit != multiUserConcurrencyLimit {
-		t.Fatalf("%d enabled users, nothing saved: cap = %v/%d, want on/%d", n+1, on, limit, multiUserConcurrencyLimit)
+		t.Fatalf("two people, nothing saved: cap = %v/%d, want on/%d", on, limit, multiUserConcurrencyLimit)
 	}
 
 	// A saved limit alone changes the number, not the default switch.
@@ -78,15 +110,13 @@ func TestConcurrencyDefaultFollowsEnabledUsers(t *testing.T) {
 	}
 
 	// Back to unsaved: a disabled user no longer counts, and with one enabled
-	// user left the cap is off again.
+	// person left the cap is off again.
 	clearConcurrencySetting(t, m)
-	if n < 2 {
-		if _, err := m.pg.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, extra.ID); err != nil {
-			t.Fatal(err)
-		}
-		if on, _ := m.ConcurrencyLimit(); on {
-			t.Fatal("the disabled user still switched the cap on")
-		}
+	if ok, err := m.pg.DisableUser(extra.ID); !ok || err != nil {
+		t.Fatalf("DisableUser = %v, %v", ok, err)
+	}
+	if on, _ := m.ConcurrencyLimit(); on {
+		t.Fatal("the disabled user still switched the cap on")
 	}
 }
 
@@ -100,6 +130,8 @@ func TestMultiUserDefaultCapQueuesTheFourthTask(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	clearConcurrencySetting(t, m)
+	onlyPeopleIn(t, m)
+	roleUser(t, m.pg, "first-user", db.RoleOperator)
 	roleUser(t, m.pg, "second-user", db.RoleOperator)
 	if on, limit := m.ConcurrencyLimit(); !on || limit != multiUserConcurrencyLimit {
 		t.Fatalf("setup: cap = %v/%d", on, limit)
