@@ -61,7 +61,9 @@ The server enforces every rule below. The console hides or disables controls to 
 | Agents and skills: read | ✅ | ✅ | ✅ |
 | Agents and skills: create, edit, delete, triggers, visibility | ✅ | ❌ | ❌ |
 | LLM call recordings, server logs | ✅ | ❌ | ❌ |
-| Workspace (browse, upload, write, delete), reports, dashboards, statistics | ✅ | ✅ | ✅ |
+| Workspace (browse, upload, write, delete) outside chat directories, reports, dashboards, statistics | ✅ | ✅ | ✅ |
+| Workspace: list the root itself (open a path directly: `tasks/<id>`, `sessions/conv-<id>`) | ✅ | ❌ (403) | ❌ (403) |
+| Workspace: a chat's files (`sessions/conv-<id>`, `spill/sessions/conv-<id>`) | ✅ any chat (a look is audited as `chat.viewed`) | your own chat only (404 otherwise) | your own chat only (404 otherwise) |
 | Sign-in identity and sign-out (`/api/auth/me`, `/api/auth/logout`) | ✅ | ✅ | ✅ (also with no role) |
 
 \* Any role can do everyday operator work (tasks, chats, browsing). Holding Admin or Approver alone still counts as being signed in with a role.
