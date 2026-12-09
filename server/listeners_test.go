@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,8 +113,12 @@ func TestTransparentOnAllInterfacesDoesNotRelayDirectClients(t *testing.T) {
 		}
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 		_, _ = c.Write([]byte("GET / HTTP/1.0\r\n\r\n"))
-		if n, err := c.Read(make([]byte, 1)); err == nil || n != 0 {
-			t.Errorf("direct client from %s: read %d bytes, err %v; want the connection closed", host, n, err)
+		// A close is EOF, or a reset when the request was still unread; a read
+		// that times out is a listener holding the connection open, which is
+		// not a close.
+		n, err := c.Read(make([]byte, 1))
+		if n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+			t.Errorf("direct client from %s: read %d bytes, err %v; want the connection closed (EOF or reset), not held open", host, n, err)
 		}
 		c.Close()
 	}
@@ -124,50 +129,131 @@ func TestTransparentOnAllInterfacesDoesNotRelayDirectClients(t *testing.T) {
 	}
 }
 
+// composePortProblems reads the `ports:` lists of one compose file and returns
+// how many published ports it found and what is wrong with them. An entry is
+// right when its host address is 127.0.0.1 or ${ARTEX_BIND_ADDR:-127.0.0.1}:
+// the short form "host:published:container", or the long form with
+// host_ip set. Anything it cannot read (flow style, an inline list, a long
+// entry without host_ip) is reported, not skipped, so a form this scan does
+// not understand fails the test instead of passing it.
+func composePortProblems(text string) (published int, problems []string) {
+	allowedHost := map[string]bool{"127.0.0.1": true, "${ARTEX_BIND_ADDR:-127.0.0.1}": true}
+	unquote := func(v string) string { return strings.Trim(strings.TrimSpace(v), `"'`) }
+	var long map[string]string // fields of the long-syntax entry being read
+	endLong := func() {
+		if long == nil {
+			return
+		}
+		published++
+		if h, ok := long["host_ip"]; !ok || !allowedHost[unquote(h)] {
+			problems = append(problems, "long-syntax entry with target "+long["target"]+" has host_ip "+h+" (want 127.0.0.1 or ${ARTEX_BIND_ADDR:-127.0.0.1}; without it the port is published on every interface)")
+		}
+		long = nil
+	}
+	longField := regexp.MustCompile(`^([a-z_]+):(\s+(.*))?$`)
+	inPorts := false
+	var indent int
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lead := len(line) - len(strings.TrimLeft(line, " "))
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if inPorts && lead <= indent {
+			endLong()
+			inPorts = false
+		}
+		if !inPorts {
+			switch {
+			case trimmed == "ports:":
+				inPorts, indent = true, lead
+			case strings.HasPrefix(trimmed, "ports:"): // ports: [...] or an anchor
+				problems = append(problems, "ports written inline, which this scan does not read: "+trimmed)
+			}
+			continue
+		}
+		item, isItem := strings.CutPrefix(trimmed, "- ")
+		if isItem {
+			endLong()
+			item = strings.TrimSpace(item)
+			if m := longField.FindStringSubmatch(item); m != nil && !strings.Contains(item, `"`) && !strings.HasPrefix(item, "$") {
+				long = map[string]string{m[1]: m[3]}
+				continue
+			}
+			if strings.HasPrefix(item, "{") || strings.HasPrefix(item, "[") || strings.Contains(item, ": ") {
+				problems = append(problems, "port entry in a form this scan does not read: "+trimmed)
+				continue
+			}
+			published++
+			item = unquote(item)
+			host, rest, found := strings.Cut(item, ":")
+			if strings.HasPrefix(item, "${") { // ${VAR:-default}:host:container
+				end := strings.Index(item, "}")
+				host, rest, found = item[:end+1], strings.TrimPrefix(item[end+1:], ":"), true
+			}
+			if !found || strings.Count(rest, ":") != 1 || !allowedHost[host] {
+				problems = append(problems, "publishes "+item+": the host address must be 127.0.0.1 or ${ARTEX_BIND_ADDR:-127.0.0.1}, with a host and a container port")
+			}
+			continue
+		}
+		if m := longField.FindStringSubmatch(trimmed); m != nil && long != nil {
+			long[m[1]] = m[3]
+			continue
+		}
+		problems = append(problems, "line in a ports list this scan does not read: "+trimmed)
+	}
+	endLong()
+	return published, problems
+}
+
+// The scan itself, on samples of each form it has to handle.
+func TestComposePortScanReadsEveryForm(t *testing.T) {
+	bad := map[string]string{
+		"short without host":       "    ports:\n      - \"8787:8787\"\n",
+		"short on every interface": "    ports:\n      - \"0.0.0.0:8787:8787\"\n",
+		"long without host_ip":     "    ports:\n      - target: 8787\n        published: 8787\n",
+		"long on every interface":  "    ports:\n      - target: 8787\n        published: \"8787\"\n        host_ip: 0.0.0.0\n",
+		"flow style":               "    ports:\n      - {target: 8787, published: 8787}\n",
+		"inline list":              "    ports: [\"8787:8787\"]\n",
+		"container port only":      "    ports:\n      - \"8787\"\n",
+	}
+	for name, text := range bad {
+		if _, problems := composePortProblems(text); len(problems) == 0 {
+			t.Errorf("%s: no problem reported for\n%s", name, text)
+		}
+	}
+	good := "    ports:\n" +
+		"      - \"${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787\"\n" +
+		"      - 127.0.0.1:8788:8788\n" +
+		"      - target: 9000\n        published: \"9000\"\n        host_ip: \"127.0.0.1\"\n        protocol: tcp\n" +
+		"      - host_ip: ${ARTEX_BIND_ADDR:-127.0.0.1}\n        target: 9001\n" +
+		"    environment:\n      A: b\n"
+	if n, problems := composePortProblems(good); n != 4 || len(problems) != 0 {
+		t.Errorf("good forms: %d ports, problems %v; want 4 and none", n, problems)
+	}
+}
+
 // docker-compose publishes the console on ARTEX_BIND_ADDR (127.0.0.1 unless
 // the operator sets it) and the recording proxy on 127.0.0.1; nothing else is
 // published (the runner, the databases and the egress proxies stay on
 // internal networks), and no entry omits the host address, which would
-// publish on every interface.
+// publish on every interface. Short and long syntax are both read; a form the
+// scan cannot read fails the test.
 func TestComposePublishesOnlyOnLoopbackByDefault(t *testing.T) {
 	files, err := filepath.Glob("../docker-compose*.yml")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("compose files: %v %v", files, err)
 	}
-	entry := regexp.MustCompile(`^\s*-\s*"?([^"\s]+)"?\s*$`)
-	allowedHost := map[string]bool{"127.0.0.1": true, "${ARTEX_BIND_ADDR:-127.0.0.1}": true}
 	published := 0
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		inPorts := false
-		var indent int
-		for _, line := range strings.Split(string(raw), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "ports:" {
-				inPorts, indent = true, len(line)-len(strings.TrimLeft(line, " "))
-				continue
-			}
-			if !inPorts {
-				continue
-			}
-			if m := entry.FindStringSubmatch(line); m != nil && len(line)-len(strings.TrimLeft(line, " ")) > indent {
-				published++
-				host, rest, found := strings.Cut(m[1], ":")
-				if strings.HasPrefix(m[1], "${") { // ${VAR:-default}:host:container
-					end := strings.Index(m[1], "}")
-					host, rest, found = m[1][:end+1], strings.TrimPrefix(m[1][end+1:], ":"), true
-				}
-				if !found || strings.Count(rest, ":") != 1 || !allowedHost[host] {
-					t.Errorf("%s publishes %q: the host address must be 127.0.0.1 or ${ARTEX_BIND_ADDR:-127.0.0.1}, with a host and a container port", f, m[1])
-				}
-				continue
-			}
-			if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-				inPorts = false
-			}
+		n, problems := composePortProblems(string(raw))
+		published += n
+		for _, p := range problems {
+			t.Errorf("%s: %s", f, p)
 		}
 	}
 	if published < 2 {
