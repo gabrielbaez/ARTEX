@@ -98,6 +98,13 @@ type convDenied struct {
 // but not change it gets 403. An admin's read of a chat they do not own is written to the audit
 // log before the chat is returned, and a read whose event cannot be written is refused (503).
 func (s *Server) convAccessCore(r *http.Request, pg *db.DB, id int64, need convNeed) (*db.Conversation, convLevel, *convDenied) {
+	return s.convAccessFor(r, pg, id, need, false)
+}
+
+// convAccessFor is convAccessCore that can also let an admin through a chat that is gone (the chat
+// is then nil, and the level an admin's): the files a deleted chat left behind are still the
+// admin's to read and remove. Anyone else is refused as for any chat they may not know.
+func (s *Server) convAccessFor(r *http.Request, pg *db.DB, id int64, need convNeed, adminOnMissing bool) (*db.Conversation, convLevel, *convDenied) {
 	p, err := s.requestPrincipal(r)
 	if err != nil {
 		logSessionStoreError("reading the caller of a chat request", err)
@@ -110,6 +117,9 @@ func (s *Server) convAccessCore(r *http.Request, pg *db.DB, id int64, need convN
 	if err != nil {
 		log.Printf("[conv %d] reading the chat for an access check: %v", id, err)
 		return nil, convNone, &convDenied{503, errDataSourceUnavailable}
+	}
+	if c == nil && adminOnMissing && p.allows(perm.Admin) {
+		return nil, convAdminRead, nil
 	}
 	level := convLevelOf(p, c)
 	switch {

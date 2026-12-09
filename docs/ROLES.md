@@ -63,7 +63,12 @@ The server enforces every rule below. The console hides or disables controls to 
 | Agents and skills: read | ✅ | ✅ | ✅ |
 | Agents and skills: create, edit, delete, triggers, visibility | ✅ | ❌ | ❌ |
 | LLM call recordings, server logs | ✅ | ❌ | ❌ |
-| Workspace (browse, upload, write, delete), reports, dashboards, statistics | ✅ | ✅ | ✅ |
+| Workspace (browse, upload, write, delete) outside chat directories, reports, dashboards, statistics | ✅ | ✅ | ✅ |
+| Workspace: list the root itself (open a path directly: `tasks/<id>`, `sessions/conv-<id>`) | ✅ | ❌ (403) | ❌ (403) |
+| Workspace: read a chat's files (`sessions/conv-<id>`, `spill/sessions/conv-<id>`, a finding retest's `tasks/retest-<id>`) | ✅ any chat (a look is audited as `chat.viewed`) | your own chat only (404 otherwise) | your own chat only (404 otherwise) |
+| Workspace: write, make a directory, upload or move in a chat's files | your own chat only (an admin who needs another's chat assigns it to themselves, audited as `chat.owner_assigned`) | your own chat only (404 otherwise) | your own chat only (404 otherwise) |
+| Workspace: delete in a chat's files (audited as `chat.files_deleted`: chat, owner, path, no content) | ✅ any chat | your own chat only | your own chat only |
+| Workspace: write, move, delete or upload into a directory above chat directories (`sessions`, `spill`, `spill/sessions`, `tasks`, the root) | ✅ | ❌ (403) | ❌ (403) |
 | Sign-in identity and sign-out (`/api/auth/me`, `/api/auth/logout`) | ✅ | ✅ | ✅ (also with no role) |
 
 \* Any role can do everyday operator work (tasks, chats, browsing). Holding Admin or Approver alone still counts as being signed in with a role.
