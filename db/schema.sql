@@ -1683,3 +1683,8 @@ ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS created_by_user_id BIG
 ALTER TABLE asset_intercept_rules ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT;
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT;
 ALTER TABLE company_scope ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT;
+-- Who owns a chat and who sent each human message (fork migration 9008 adds the user references
+-- and chat_view_marks; users does not exist yet here). NULL = unowned: a chat from before, one a
+-- trigger created, or one whose owner was deleted. Never guessed.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT;
+ALTER TABLE conversation_activities ADD COLUMN IF NOT EXISTS sender_user_id BIGINT;

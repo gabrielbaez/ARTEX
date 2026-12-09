@@ -3732,9 +3732,13 @@ export const interceptDetails: Record<number, InterceptAudit> = {
 };
 
 // ── Conversations (chat) ─────────────────────────────────────────────────────
+// The demo is signed in as ARTEX (user 1, see /auth/me in handler.ts); its chats are ARTEX's.
+export const mockChatOwner = { id: 1, username: "ARTEX", display_name: "ARTEX" };
+
 export const conversations: Conversation[] = [
   {
     id: 1,
+    owner: mockChatOwner,
     agent_key: "mainagent",
     title: "Discussion on the acme admin entry point",
     llm_profile_id: 1,
@@ -3745,6 +3749,7 @@ export const conversations: Conversation[] = [
   },
   {
     id: 2,
+    owner: mockChatOwner,
     agent_key: "mainagent",
     title: "Mapping the API authorization bypass surface",
     llm_profile_id: 2,
@@ -3753,6 +3758,7 @@ export const conversations: Conversation[] = [
   },
   {
     id: 3,
+    owner: mockChatOwner,
     agent_key: "mainagent",
     title: "Internal lateral movement · DMZ→domain controller attack path planning",
     llm_profile_id: 1,

@@ -804,6 +804,9 @@ export interface Conversation {
   pinned_at?: string | null;
   created_at: string;
   updated_at: string;
+  // Who owns the chat; null for a chat nobody owns. Chats are private to their owner: an admin sees the
+  // others' only with ?scope=all, read-only.
+  owner?: UserRef | null;
 }
 
 // ---- Backend logs (/logs page) ----

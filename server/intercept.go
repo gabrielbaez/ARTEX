@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -321,6 +322,9 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
+		if !s.scrubApprovalRows(w, r, pg, items) {
+			return
+		}
 		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 		return
 	}
@@ -332,6 +336,9 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	}
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
+	}
+	if !s.scrubApprovalRows(w, r, pg, items) {
+		return
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
@@ -356,6 +363,9 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
+		if !s.scrubApprovalRows(w, r, pg, items) {
+			return
+		}
 		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 		return
 	}
@@ -367,6 +377,9 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
+	}
+	if !s.scrubApprovalRows(w, r, pg, items) {
+		return
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
@@ -615,13 +628,13 @@ func (s *Server) taskRevokeTargetPin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) convListTargetPins(w http.ResponseWriter, r *http.Request) {
-	if _, c, ok := s.convByID(w, r); ok {
+	if _, c, ok := s.convByID(w, r, convNeedRead); ok {
 		s.listTargetPins(w, db.TargetScopeRef{ConversationID: c.ID})
 	}
 }
 
 func (s *Server) convRevokeTargetPin(w http.ResponseWriter, r *http.Request) {
-	if _, c, ok := s.convByID(w, r); ok {
+	if _, c, ok := s.convByID(w, r, convNeedModerate); ok {
 		s.revokeTargetPin(w, r, db.TargetScopeRef{ConversationID: c.ID})
 	}
 }
@@ -897,6 +910,9 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
+	if !s.scrubApprovalDetail(w, r, pg, detail) {
+		return
+	}
 	// The "always allow" button label: the prefix the endpoint would allow,
 	// derived here so the UI never parses the command.
 	out := struct {
@@ -922,12 +938,33 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad approval id")
 		return
 	}
+	// The steps of a chat are the chat's: a request made in one is shown to the people who may
+	// open the chat (its owner, and an admin, who is then audited), and to anyone else the
+	// approval answers as one that is not there.
+	if p, err := pg.GetInterceptPending(id); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else if p != nil && p.ConversationID != nil {
+		if _, _, denied := s.convAccessCore(r, pg, *p.ConversationID, convNeedRead); denied != nil {
+			if denied.status == 404 {
+				writeErr(w, 404, "The approval record has been deleted or does not exist")
+			} else {
+				writeErr(w, denied.status, denied.msg)
+			}
+			return
+		}
+	}
 	// A stale source link carries its conversation ID. Deleting a conversation
 	// keeps its approval rows (with no conversation), so the row alone can no
 	// longer say why the original call is gone; the link can.
 	conversationGone := func() (bool, error) {
 		convID, parseErr := strconv.ParseInt(r.URL.Query().Get("conversation"), 10, 64)
 		if parseErr != nil || convID <= 0 {
+			return false, nil
+		}
+		// Whether a chat exists is for people who may know it: only an admin is told it is gone.
+		// Everyone else gets the answer of an approval that is not there, whatever the link names.
+		if p := s.decisionPrincipal(r); p == nil || !p.allows(perm.Admin) {
 			return false, nil
 		}
 		conv, getErr := pg.GetConversation(convID)
