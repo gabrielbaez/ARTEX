@@ -512,12 +512,11 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 // holds one of a chat's to the chat's access: need says what the route asks of the caller. A
 // caller who may not know the chat gets the answer of a request that does not exist.
 func (s *Server) sideRequestAllowed(w http.ResponseWriter, r *http.Request, e *sidequestion.Exchange, need convNeed) bool {
-	raw, isChat := strings.CutPrefix(e.SessionKey, "conv-")
-	if !isChat {
+	if !strings.HasPrefix(e.SessionKey, "conv-") {
 		return true
 	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
+	id, ok := parseChatDir(e.SessionKey)
+	if !ok {
 		writeErr(w, 404, "side question not found")
 		return false
 	}

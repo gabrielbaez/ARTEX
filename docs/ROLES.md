@@ -45,7 +45,9 @@ The server enforces every rule below. The console hides or disables controls to 
 | Chats: the message, steps and tool output an approval request recorded from a chat | the owner (an admin reads them by opening the chat) | ❌ (the request keeps tool, input, host, rule and reason, so it can still be decided) | ❌ |
 | Chats: a finding retest opens a chat, owned by whoever started it (the finding shows the verdict; the chat stays private) | ✅ own, 👁 others' (audited) | ❌ (404) | ❌ (404) |
 | Chats nobody owns (made before private chats, started by an agent trigger, or whose owner was deleted): see, stop, delete, **assign an owner** (`PUT /api/conversations/{id}/owner`) | ✅ | ❌ | ❌ |
-| Chats: the list shows only the chats you created; **All chats** (`?scope=all`, with each chat's owner, and chats nobody owns) | ✅ | ❌ | ❌ |
+| Chats: the list shows the chats you created (every role) | ✅ | ✅ | ✅ |
+| Chats: assign any chat to a user, yourself included (`PUT /api/conversations/{id}/owner`; audited as `chat.owner_assigned`) | ✅ | ❌ | ❌ |
+| Chats: **All chats** (`?scope=all`, with each chat's owner, and the chats nobody owns) | ✅ | ❌ | ❌ |
 | Chats, task chat or finding retests with an agent bound to a platform tool (by default the **Auto** agent, which can create MCP servers, tools and skills) | ✅ | ❌ unless also Admin | ❌ |
 | **Intercepts**: decide pending requests (allow or deny, single or batch) | ❌ unless also Approver | ✅ | ❌ |
 | Intercepts: "always allow" (creates a standing global rule) | ✅ | ❌ unless also Admin | ❌ |
@@ -65,6 +67,8 @@ The server enforces every rule below. The console hides or disables controls to 
 | Sign-in identity and sign-out (`/api/auth/me`, `/api/auth/logout`) | ✅ | ✅ | ✅ (also with no role) |
 
 \* Any role can do everyday operator work (tasks, chats, browsing). Holding Admin or Approver alone still counts as being signed in with a role.
+
+**Known limit of private chats.** They are enforced by the API. A chat agent's Bash runs as the shared executor account and can read the other chats' session directories on the host; only `ARTEX_SANDBOX=required` closes that today, and separating chats from each other is a later phase. The recording proxy's traffic of chat agents is listed in `/api/traffic` for every signed-in user, as it was before private chats. See `SECURITY.md`.
 
 Deleting a task is the one task action that is not shared: only the task's **creator** or an **admin** may do it, and the server checks that on every delete. A task with no recorded creator (made before attribution was recorded, by an agent or a trigger, or whose creator's account was deleted) is **admin-only**: nobody is guessed to own it. Whoever last started a task does not own it. A bulk delete skips the tasks the caller may not delete and reports them.
 

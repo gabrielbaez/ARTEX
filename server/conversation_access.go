@@ -3,9 +3,11 @@ package server
 import (
 	"log"
 	"net/http"
-	"slices"
+	"regexp"
+	"strconv"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 // Private chats (epic gabrielbaez/ARTEX#1, phase P6b). A chat (conversations row) belongs to
@@ -18,12 +20,28 @@ import (
 //	revoke a pin, stop a run, delete         yes     404          yes (audited)
 //
 // A chat nobody owns (made before the owner column, started by a trigger, or whose owner was
-// deleted) is the admins': they read it and may stop or delete it, and assign it an owner.
+// deleted) is the admins': they read it and may stop or delete it, and assign it an owner. An admin
+// may assign any chat to themselves; that is audited (chat.owner_assigned) like any assignment.
 //
 // Every route that names a chat decides here, in convAccess, and no handler compares owners
 // itself. Anything that is not a clear yes is a no, and a no for someone who may not know the
 // chat exists is the same 404, with the same body, as for an id that does not exist, so ids
 // cannot be probed.
+
+// chatDirName is the one spelling of a chat's directory name: conv-<id>, with no sign and no leading
+// zero. The session directory, the spill directory and the session id of its model calls use it.
+var chatDirName = regexp.MustCompile(`^conv-([1-9][0-9]{0,17})$`)
+
+// parseChatDir is the chat that a directory or session name stands for. Any other name is not a chat
+// directory, including another spelling of one (conv-007), so no two names reach one chat.
+func parseChatDir(name string) (int64, bool) {
+	m := chatDirName.FindStringSubmatch(name)
+	if m == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(m[1], 10, 64)
+	return id, err == nil
+}
 
 type convLevel int
 
@@ -60,7 +78,7 @@ func convLevelOf(p *Principal, c *db.Conversation) convLevel {
 		return convNone
 	case c.CreatedByUserID != nil && *c.CreatedByUserID == p.UserID:
 		return convOwner
-	case slices.Contains(p.Roles, db.RoleAdmin):
+	case p.allows(perm.Admin):
 		return convAdminRead
 	}
 	return convNone
@@ -170,8 +188,8 @@ const (
 
 // Reasons of chat.stopped and chat.deleted: who acted.
 const (
-	auditReasonChatOwner = "owner"
-	auditReasonChatAdmin = "admin"
+	auditReasonChatOwner = "chat_owner"
+	auditReasonChatAdmin = "chat_admin"
 )
 
 func chatDetail(c *db.Conversation) map[string]any {
@@ -202,7 +220,11 @@ func (s *Server) auditChat(r *http.Request, event string, level convLevel, c *db
 	for k, v := range extra {
 		detail[k] = v
 	}
-	e := db.AuditEvent{Event: event, Outcome: db.AuditSuccess, Reason: reason, SubjectUserID: c.CreatedByUserID, Detail: detail}
+	s.auditAsCaller(r, db.AuditEvent{Event: event, Outcome: db.AuditSuccess, Reason: reason, SubjectUserID: c.CreatedByUserID, Detail: detail})
+}
+
+// auditAsCaller writes e with the person behind r as its actor, when there is one.
+func (s *Server) auditAsCaller(r *http.Request, e db.AuditEvent) {
 	if p := s.decisionPrincipal(r); p != nil && p.UserID > 0 {
 		e = p.actor(e)
 	}
@@ -252,12 +274,8 @@ func (s *Server) convAssignOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if from == nil || *from != u.ID {
-		e := db.AuditEvent{Event: auditEventChatOwnerAssigned, Outcome: db.AuditSuccess, SubjectUserID: &u.ID,
-			Detail: map[string]any{"conversation_id": c.ID, "from_user_id": from, "to_user_id": u.ID}}
-		if p := s.decisionPrincipal(r); p != nil && p.UserID > 0 {
-			e = p.actor(e)
-		}
-		s.audit(r, e)
+		s.auditAsCaller(r, db.AuditEvent{Event: auditEventChatOwnerAssigned, Outcome: db.AuditSuccess, SubjectUserID: &u.ID,
+			Detail: map[string]any{"conversation_id": c.ID, "from_user_id": from, "to_user_id": u.ID}})
 	}
 	c.CreatedByUserID = &u.ID
 	writeJSON(w, 200, s.convItem(c))
@@ -306,7 +324,7 @@ func convListScope(r *http.Request, p *Principal) (all bool, denied *convDenied)
 	case "", "mine":
 		return false, nil
 	case "all":
-		if !slices.Contains(p.Roles, db.RoleAdmin) {
+		if !p.allows(perm.Admin) {
 			return false, &convDenied{403, "Forbidden"}
 		}
 		return true, nil
