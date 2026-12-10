@@ -887,6 +887,71 @@ same list above enables it, so with nginx in front, the 443 server answers with 
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
 > setting it at container runtime has no effect).
 
+### Single sign-on (Okta)
+
+ARTEX can replace password sign-in with Okta (any OpenID Connect provider works the same way).
+Roles come from Okta group membership; see [docs/ROLES.md](docs/ROLES.md) for what each role allows.
+
+**Callback URL.** Okta redirects to exactly one path, compared character for character (a different path,
+port, scheme, host or a trailing `/` gives Okta's `redirect_uri` 400; Okta's wizard pre-fills
+`/authorization-code/callback`, which is wrong for ARTEX):
+
+```
+<public URL>/api/auth/oidc/callback
+```
+
+- Local install: `http://localhost:8787/api/auth/oidc/callback` (plain http is accepted only for localhost).
+- Anything else must be https, e.g. `https://artex.example.com/api/auth/oidc/callback`, served via the
+  [reverse proxy](#reverse-proxy-deployment-https--exposing-only-443). Set the **public base URL** (System →
+  Notifications) to the same origin so the console shows the right value.
+
+**1. In Okta** (Admin Console → Applications → Create App Integration):
+
+- Sign-in method **OIDC**, application type **Web Application**, grant **Authorization Code** (ARTEX uses PKCE).
+- **Sign-in redirect URI**: the callback URL above.
+- Create up to three groups and assign people to them: one for admins (required), and optionally one
+  for operators and one for approvers. Admin does **not** include Approver; put people who need both in both groups.
+- Add a **groups claim** to the ID token: name `groups`, include in ID Token (Always), value type Groups, a
+  filter matching your ARTEX groups (e.g. starts with `Artex-`). With an issuer ending in `/oauth2/default`
+  (a custom authorization server) it must be added under Security → API → Authorization Servers → default →
+  Claims; the app's Sign On tab only applies to the org issuer (`https://<your-org>.okta.com`).
+- On that same authorization server, open **Access Policies** and make sure a policy covers the app **and has at
+  least one rule** allowing the Authorization Code grant. A policy with no rules allows nothing, and Okta answers
+  "You are not allowed to access this app".
+- Put your users in those groups; group names are matched exactly, including case. If the app uses
+  Federation Broker Mode (no Assignments list), any org user can authenticate at Okta, and ARTEX refuses
+  everyone outside the mapped groups; restrict the app's sign-on policy to those groups to stop them at Okta too.
+- Note the **issuer** (e.g. `https://<your-org>.okta.com/oauth2/default`), **client ID** and **client secret**.
+
+**2. In ARTEX** (sign in as an admin, open **System → Identity**):
+
+1. Fill in issuer, client ID, client secret, redirect URL, groups claim (`groups`) and the group names, then
+   **Save draft**. Scopes default to `openid profile email`.
+2. **Test connection**: checks that ARTEX can reach the issuer's discovery document. The issuer must be a
+   public https address; a private one needs its `host:port` in `ARTEX_LLM_PRIVATE_ENDPOINTS`.
+3. **Test sign-in**: a real Okta sign-in against the draft. It passes only if your Okta account lands in the
+   admin group. It creates no user, role or session: users appear under **Users** at their first real sign-in
+   after activation. Start it from a session signed in after the upgrade; a token issued by an older build is
+   not a tracked session and the test fails with `session`.
+4. **Activate**. Keep that admin session open and try a real Okta sign-in in a private window: if it fails,
+   you can still fix the draft from the open session.
+
+After activation every web password sign-in is refused, including the `ARTEX` account. Existing sessions keep
+working until they expire; revoke them from the users page to move everyone over immediately. Users are
+matched by Okta subject, never by email, and roles are re-read from groups at every sign-in.
+
+**Locked out?** If Okta is down or misconfigured, recover from the host. This turns SSO off (the provider is
+kept as a draft), signs everyone out and prints a new one-time password for the `ARTEX` account:
+
+```bash
+docker compose exec artex /app/artex -identity-recover   # binary install: artex -identity-recover
+```
+
+The password is printed once and stored nowhere in clear; sign in as `ARTEX`, change it, fix the provider, then
+test and activate again. The command signs **everyone** out, so do not run it just to try it.
+
+Full details (API routes, error codes, cookies, audit log): [docs/OPS.md §6](docs/OPS.md#6-single-sign-on-openid-connect).
+
 ---
 
 ## Operations

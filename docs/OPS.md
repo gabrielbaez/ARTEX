@@ -217,6 +217,22 @@ provider without it is refused as misconfigured. Session length and
 idle time come from `session_ttl_seconds` and `idle_ttl_seconds` (idle never below 5
 minutes).
 
+Okta settings that most often break a first setup:
+
+- **Redirect URI** is compared character for character. Okta's app wizard pre-fills
+  `/authorization-code/callback`; replace it with `/api/auth/oidc/callback`. A mismatch is
+  Okta's `invalid_request` 400 ("'redirect_uri' parameter must be a Login redirect URI").
+- **Custom authorization server** (an issuer ending in `/oauth2/default` or another
+  `/oauth2/<id>`): the groups claim must be added under Security → API → Authorization
+  Servers → *server* → Claims (ID Token, Always, value type Groups, a filter such as
+  "starts with `Artex-`"). A claim on the app's Sign On tab only reaches the org issuer.
+- **Access policy on that server** must cover the app and hold at least one rule that
+  allows the Authorization Code grant. A policy with no rules allows nothing: Okta shows
+  "You are not allowed to access this app" before ARTEX is reached.
+- **Federation Broker Mode** (the app has no Assignments list) lets any user of the org
+  authenticate at Okta. ARTEX still refuses everyone outside the mapped groups; restrict
+  the app's sign-on policy to stop them at Okta as well.
+
 ### Single sign-on: activation and recovery
 
 Every route below is admin only (`/api/admin/identity`). The client secret is written and
@@ -247,7 +263,9 @@ the identity audit log (`GET /api/admin/identity/audit`).
    it still has a session; the browser lands on `/system/identity/?test=ok`, or
    `?test=<reason>` (`not_admin`, `groups`, `stale`, `session`, `state`, `provider`,
    `token`, `rate_limited`, `unavailable`). A pass is recorded on the draft for that
-   revision and that admin. Any later edit clears it.
+   revision and that admin. Any later edit clears it. `session` also means the admin's
+   own token is not a tracked session, for example one issued by a build from before
+   session rows: sign out, sign in again and repeat the test.
 4. **Activate.** `POST /api/admin/identity/activate {"revision": n}` makes the draft the
    active provider, replacing the active one, when it passed a test sign-in at revision
    n **by the admin calling**; otherwise 409 and nothing changes. The swap and its
